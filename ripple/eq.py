@@ -93,6 +93,28 @@ REF_TIME = 1.0                         # v3: seconds to adapt to a quieter passa
                                        # takes ~4 s, so quiet notes after a loud part didn't show)
 LEAP = 0.3                             # v3: the main note stays in its voice: a leap of an octave costs
                                        # this much strength, so only a clearly stronger note wins it
+# v3 melody picker (see _path_pick). Scores are in note-strength units (0..1).
+PICKER = "rules"                       # "path" = the scoring picker, "rules" = the older stacked rules
+PICK_LAG = 2                           # frames of look-ahead (~33 ms at 60 fps)
+PICK_K = 6                             # candidates per frame: the strongest notes
+PICK_MIN = 0.25                        # weaker notes aren't candidates
+FRESH_T = 0.12                         # seconds a note counts as just struck
+W_FRESH = 0.25                         # bonus: just struck
+W_TOP = 0.2                            # bonus: the highest strong note (melodies are on top)
+W_BG = 0.4                             # penalty: a background repeat (see familiarity)
+W_NONE = 0.3                           # score of showing nothing (beats only weak notes)
+W_SWITCH = 0.3                         # cost of moving the tall bar at all
+W_LEAP = 0.6                           # extra cost per octave of leap beyond a step
+W_EDGE = 0.15                          # cost of the tall bar appearing or disappearing
+W_DEPTH = 0.6                          # penalty per octave below the right hand's range (the highest notes
+                                       # struck strongly in the last TOP_T seconds): keeps the melody off the
+                                       # left hand on piano
+TOP_T = 0.8
+DEPTH_FREE = 12                        # no penalty within this many semitones of the top (the melody's own range)
+HAND_GAP = 99                          # rules picker: notes this far below the right hand's range (the highest
+                                       # notes struck strongly in the last TOP_T s) are the left hand; they only
+                                       # get the tall bar if nothing in the right hand can
+TOP_STRONG = 0.6                       # only notes struck at least this strongly set the right hand's range
 VOICE_RANGE = 12                       # v3: while the main note rings, a new note more than this far BELOW it
                                        # can't take over (melodies are on top; the bass is what steals it)
 VOICE_TIME = 0.8                       # v3: ...but only for this long after it was struck (not a held drone)
@@ -204,6 +226,7 @@ class Equalizer:
         self.lead_lvl = np.zeros(12)
         self.main = -1                         # the main note (index into the notes), -1 = none
         self.main_t = -99.0                    # when it became the main note
+        self.pick_buf = collections.deque()  # look-ahead frames for _path_pick
         self.low = 24                          # the leftmost note shown (24 = C4)
         self.recent_main = collections.deque()  # (time, main note) over WINDOW_SPAN
         self.mood = 0.5                        # 0 = calm, 1 = energetic (v3 auto mood)
@@ -436,6 +459,76 @@ class Equalizer:
         # the main note: a strong note that was just struck (the highest, if several: melodies are
         # usually on top) shows at once; then the melody tracker's note, which takes ~50 ms to be sure
         # and picks the octave; with no clear melody, the strongest note above the bass
+        main = self._path_pick() if PICKER == "path" else self._rule_pick(silent)
+        if main != self.main:
+            self.main_t = self.t
+        self.main = main
+        if main >= 0:
+            self.recent_main.append((self.t, main))
+        while self.recent_main and self.t - self.recent_main[0][0] > WINDOW_SPAN:
+            self.recent_main.popleft()
+        if self.recent_main:
+            mid = int(np.median([m for _t, m in self.recent_main]))
+            want = int(np.clip(mid - N_BANDS // 2, 0, audio.N_NOTES - N_BANDS))
+            if abs(want - self.low) >= WINDOW_MOVE:
+                self.low = want
+
+    def _path_pick(self):
+        """The main note, chosen as the best-looking path through the notes over a short look-ahead.
+        Each frame, the strongest notes are candidates (plus 'nothing'). A note scores for being strong,
+        just struck, and the top voice; background repeats score less. Moving the tall bar costs a little
+        (against flicker) and more for big leaps (against octave jumps). The picker decides the note
+        PICK_LAG frames back, once it has seen what comes next, so one-frame blips don't win."""
+        lvl = self.note_lvl
+        cands = [int(i) for i in np.argsort(-lvl)[:PICK_K] if lvl[i] >= PICK_MIN and i >= 12]
+        hand = np.nonzero((self.t - self.struck_t < TOP_T) & (self.strike_lvl >= TOP_STRONG))[0]
+        right = int(hand.max()) if len(hand) else -1          # top of the right hand's range lately
+        strong = [i for i in cands if lvl[i] >= 0.5]
+        top = max(strong) if strong else -1
+        frame = {-1: W_NONE}
+        for i in cands:
+            score = float(lvl[i])
+            if self.t - self.struck_t[i] < FRESH_T:
+                score += W_FRESH
+            if i == top:
+                score += W_TOP
+            if self.background[i]:
+                score -= W_BG
+            if right >= 0:
+                score -= W_DEPTH * max(0, right - i - DEPTH_FREE) / 12   # well below: the left hand
+            frame[i] = score
+        self.pick_buf.append(frame)
+        if len(self.pick_buf) <= PICK_LAG:
+            return self.main
+        if self.main >= 0 and self.t - self.main_t < HOLD_MIN and lvl[self.main] > 0.3:
+            self.pick_buf.popleft()                           # a new main note shows for at least HOLD_MIN
+            return self.main
+        # best path through the buffered frames, starting from the note already on the tall bar
+        prev, back = {self.main: 0.0}, []
+        for fr in self.pick_buf:
+            cur, bp = {}, {}
+            for c, e in fr.items():
+                best, arg = max((sc - self._move(p, c), p) for p, sc in prev.items())
+                cur[c], bp[c] = best + e, arg
+            back.append(bp)
+            prev = cur
+        state = max(prev, key=prev.get)
+        for bp in reversed(back[1:]):
+            state = bp[state]
+        self.pick_buf.popleft()
+        return state
+
+    @staticmethod
+    def _move(a, b):
+        """What moving the tall bar from note a to note b costs (-1 = nothing)."""
+        if a == b:
+            return 0.0
+        if a < 0 or b < 0:
+            return W_EDGE
+        return W_SWITCH + W_LEAP * max(0, abs(a - b) - 2) / 12
+
+    def _rule_pick(self, silent):
+        """The old stacked rules, kept so the scorecard can compare (PICKER = \"rules\")."""
         lvl, main = self.note_lvl, -1
         fresh = np.nonzero((self.t - self.struck_t < NEW_MAIN) & (lvl >= NOTE_STRONG))[0]
         fresh = fresh[fresh >= 12]
@@ -443,13 +536,17 @@ class Equalizer:
         # background notes (repeated a lot) only get the tall bar if no other note can have it.
         # Between notes the main note keeps it until a new note is struck: otherwise a held bass or
         # drone takes it in every gap and the tall bar bounces between the melody and the bass.
+        hand = np.nonzero((self.t - self.struck_t < TOP_T) & (self.strike_lvl >= TOP_STRONG))[0]
+        right_hand = (np.arange(audio.N_NOTES) > hand.max() - HAND_GAP) if len(hand) else np.ones(audio.N_NOTES, bool)
         old = self.main
-        ringing = old >= 0 and lvl[old] > MAIN_KEEP and self.t - self.struck_t[old] < VOICE_TIME
+        ringing = (old >= 0 and lvl[old] > MAIN_KEEP and self.t - self.struck_t[old] < VOICE_TIME
+                   and right_hand[old])                      # a left-hand main note isn't protected
         if ringing:                            # melodies are on top: notes below can't steal a ringing one,
             below = VOICE_RANGE if lvl[old] < 0.5 else STEP_DOWN       # except a step down, or once it fades
             fresh = fresh[fresh >= old - below]
         keep = ringing and not len(fresh)
-        for allowed in (() if keep else (~self.background, np.ones(audio.N_NOTES, bool))):
+        for allowed in (() if keep else (~self.background & right_hand, right_hand, ~self.background,
+                                         np.ones(audio.N_NOTES, bool))):
             f, h = fresh[allowed[fresh]], held[allowed[held]]
             strong = np.nonzero(allowed & (lvl > 0.5))[0]
             strong = strong[strong >= 12]
@@ -469,18 +566,7 @@ class Equalizer:
         if (main != old and old >= 0 and lvl[old] > 0.4 and self.t - self.main_t < hold_for
                 and not (struck_now and self.t - self.main_t >= HOLD_MIN)):
             main = old                         # one tall bar at a time, and it doesn't flicker
-        if main != old:
-            self.main_t = self.t
-        self.main = main
-        if main >= 0:
-            self.recent_main.append((self.t, main))
-        while self.recent_main and self.t - self.recent_main[0][0] > WINDOW_SPAN:
-            self.recent_main.popleft()
-        if self.recent_main:
-            mid = int(np.median([m for _t, m in self.recent_main]))
-            want = int(np.clip(mid - N_BANDS // 2, 0, audio.N_NOTES - N_BANDS))
-            if abs(want - self.low) >= WINDOW_MOVE:
-                self.low = want
+        return main
 
     def _pick(self, cands, top=0.0):
         """The candidate that best continues the melody: strong, and near the last main note."""
