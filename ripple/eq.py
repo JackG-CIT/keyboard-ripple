@@ -77,6 +77,14 @@ FAM_TIME = 6.0                         # seconds a strike is remembered for (fad
 FAM_FREE = 3.0                         # this many recent strikes before a note starts to sink
 FAM_SINK = 0.25                        # how fast it sinks per extra strike
 FAM_BG = 6.0                           # this many: background; it only gets the tall bar if nothing else can
+REF_TIME = 1.0                         # v3: seconds to adapt to a quieter passage (the note finder alone
+                                       # takes ~4 s, so quiet notes after a loud part didn't show)
+LEAP = 0.3                             # v3: the main note stays in its voice: a leap of an octave costs
+                                       # this much strength, so only a clearly stronger note wins it
+VOICE_RANGE = 12                       # v3: while the main note rings, only a new note this close can take over
+VOICE_TIME = 0.8                       # v3: ...but only for this long after it was struck (not a held drone)
+MAIN_KEEP = 0.1                        # v3: the main note keeps the tall bar while above this, until a new
+                                       # note is struck
 REATTACK = 0.2                         # a note jumping this much while still sounding = struck again
 NOTE_MAX = 5                           # at most this many notes lit at once: the strongest
 
@@ -382,6 +390,7 @@ class Equalizer:
         silent = self.an.update(x, dt)
         if not silent:
             self._mood(x, rate, dt)
+        self.an.note_ref *= math.exp(-dt / REF_TIME)          # follow quiet passages quickly
         found = self.an.detect(x, dt, 1.0, silent)
         self.note_seen = np.where(found > 0, self.note_seen + dt, 0.0)
         found = np.where((self.note_seen >= NOTE_CONFIRM - 1e-6) | (found >= NOTE_STRONG), found, 0.0)
@@ -402,21 +411,29 @@ class Equalizer:
         fresh = np.nonzero((self.t - self.struck_t < NEW_MAIN) & (lvl >= NOTE_STRONG))[0]
         fresh = fresh[fresh >= 12]
         held = np.nonzero(self.an.held & (lvl > 0.3))[0] if not silent else np.zeros(0, int)
-        # background notes (repeated a lot) only get the tall bar if no other note can have it
-        for allowed in (self.fam < FAM_BG, np.ones(audio.N_NOTES, bool)):
+        # background notes (repeated a lot) only get the tall bar if no other note can have it.
+        # Between notes the main note keeps it until a new note is struck: otherwise a held bass or
+        # drone takes it in every gap and the tall bar bounces between the melody and the bass.
+        old = self.main
+        ringing = old >= 0 and lvl[old] > MAIN_KEEP and self.t - self.struck_t[old] < VOICE_TIME
+        if ringing:
+            fresh = fresh[np.abs(fresh - old) <= VOICE_RANGE]  # the other hand can't steal a ringing note
+        keep = ringing and not len(fresh)
+        for allowed in (() if keep else (self.fam < FAM_BG, np.ones(audio.N_NOTES, bool))):
             f, h = fresh[allowed[fresh]], held[allowed[held]]
             strong = np.nonzero(allowed & (lvl > 0.5))[0]
             strong = strong[strong >= 12]
             if len(f):
                 newest = f[self.struck_t[f] >= self.struck_t[f].max() - 0.03]
-                main = int(newest.max())
+                main = self._pick(newest, top=0.1)            # several struck at once: the top voice
             elif len(h):
-                main = int(h[np.argmax(lvl[h])])
+                main = self._pick(h)
             elif len(strong):
-                main = int(strong[np.argmax(lvl[strong])])
+                main = self._pick(strong)
             if main >= 0:
                 break
-        old = self.main
+        if keep:
+            main = old
         struck_now = main in fresh and lvl[main] >= lvl[old] + 0.1 and lvl[old] < 0.8 if old >= 0 else True
         if (main != old and old >= 0 and lvl[old] > 0.4 and self.t - self.main_t < MAIN_HOLD
                 and not struck_now):
@@ -433,6 +450,14 @@ class Equalizer:
             want = int(np.clip(mid - N_BANDS // 2, 0, audio.N_NOTES - N_BANDS))
             if abs(want - self.low) >= WINDOW_MOVE:
                 self.low = want
+
+    def _pick(self, cands, top=0.0):
+        """The candidate that best continues the melody: strong, and near the last main note."""
+        lvl, prev = self.note_lvl, self.main
+        score = lvl[cands] + top * (cands == cands.max())
+        if prev >= 0:
+            score = score - LEAP * np.minimum(np.abs(cands - prev), 24) / 12
+        return int(cands[np.argmax(score)])
 
     def _mood(self, x, rate, dt):
         """Calm (0) to energetic (1), from how noisy the 2.5-5 kHz band is, over several seconds."""
