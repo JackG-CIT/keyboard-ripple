@@ -6,9 +6,10 @@ Two drop styles, picked per key:
   v2  Beats + patterns: drops are easier to trigger and send a shockwave out from the middle, bass
       kicks light up patterns across the board (the pattern changes every 8 beats and on every drop),
       and build-ups get brighter and whiter as they climb.
-  v3  Notes: instead of bars, the actual notes. Each row is an octave and each column a note (C..B);
-      a note flashes as it's struck and fades as it rings. The melody glows brighter and lights its
-      F-key (F1 = C ... F12 = B). Drops and big hits flash like v2, with calmer thresholds.
+  v3  Notes: the actual notes instead of the frequency mix, low on the left and high on the right.
+      Each note is a solid column of the slot's color, as tall as the note is strong; it flashes at
+      the top when struck and shrinks as it rings. The melody note gets the brightest top. Drops and
+      big hits flash like v2, with calmer thresholds.
 Pure numpy so it can be tested with generated sound.
 """
 import collections
@@ -47,14 +48,12 @@ DROP["v3"] = DROP["v2"]
 # v2 and v3 share the hit/drop engine. stand/peak: extra dB a hit needs; beat: beat pattern brightness.
 PROFILE = {"v2": dict(stand=0.0, peak=0.0, beat=1.0),
            "v3": dict(stand=4.0, peak=3.0, beat=0.0)}
-# v3 notes: audio.Analyzer finds the notes C2..B6 (5 octaves). Octave o goes on row 5 - o (bass on the
-# bottom row, highest octave on the number row); C..B on columns 2..13. The melody's note names light
-# the F-row: F1..F12 = columns 3..14.
-NOTE_COL = 2
-LEAD_COL = 3
+# v3 notes: audio.Analyzer finds the notes C2..B6 (60 semitones). They're spread over the 17 columns by
+# pitch, low on the left, high on the right (about 3.5 semitones per column).
+NOTE_COLS = np.round(np.arange(audio.N_NOTES) * (N_BANDS - 1) / (audio.N_NOTES - 1)).astype(int) + FIRST_COL
 NOTE_FADE = 1.6                        # strength per second a note fades after it's struck
 NOTE_STRIKE = 0.15                     # seconds the strike flash lasts
-LEAD_FADE = 3.0                        # per second the melody's F-key fades
+LEAD_FADE = 3.0                        # per second the melody marker fades
 NOTE_CONFIRM = 0.045                   # seconds a note must be heard before it lights (half of all
                                        # detections are one-frame blips)
 NOTE_MAX = 6                           # at most this many notes lit at once: the strongest
@@ -357,28 +356,30 @@ class Equalizer:
         self.note_lvl = np.maximum(found, self.note_lvl - dt * NOTE_FADE)
         self.lead_lvl = np.maximum(lead, self.lead_lvl - dt * LEAD_FADE)
 
-    def _draw_notes(self, out, color, hi, light):
+    def _draw_notes(self, out, color, hi):
+        """Solid columns of the full color, never blended into the background: height = strength."""
         shown = self.note_lvl.copy()
         if (shown > 0.02).sum() > NOTE_MAX:
             shown[np.argsort(-shown)[NOTE_MAX:]] = 0.0
-        lvl = shown.reshape(-1, 12)                         # octave x note
-        strike = self.note_strike.reshape(-1, 12)
-        loudest = lvl[1:].argmax(axis=0) + 1                # the melody's octave for each note name
-        for o in range(lvl.shape[0]):
-            row = ROWS - 1 - o
-            for pc in range(12):
-                k = lvl[o, pc]
-                if k < 0.02:
-                    continue
-                melody = self.lead_lvl[pc] > 0.5 and o == loudest[pc]
-                whiten = min(1.0, 0.6 * strike[o, pc] + (0.3 if melody else 0.0))
-                tone = (color + (hi - color) * whiten) * (1.0 if melody else 0.8)
-                out[row, NOTE_COL + pc] += (tone * light - out[row, NOTE_COL + pc]) * min(1.0, k * 1.15)
-        tone = color + (hi - color) * 0.45                  # melody note names on the F-row
-        for pc in range(12):
-            k = self.lead_lvl[pc]
-            if k > 0.02:
-                out[0, LEAD_COL + pc] += (tone * light - out[0, LEAD_COL + pc]) * min(1.0, k)
+        height = np.zeros(COLS)
+        strike = np.zeros(COLS)
+        for i in np.nonzero(shown > 0.02)[0]:
+            c = NOTE_COLS[i]
+            tall = min(1.0, max(0.15, (shown[i] - 0.25) / 0.6))   # notes come in at ~0.6..0.9: stretch that
+            height[c] = max(height[c], tall * ROWS)
+            strike[c] = max(strike[c], self.note_strike[i])
+        melody = np.zeros(COLS, bool)
+        for pc in np.nonzero(self.lead_lvl > 0.5)[0]:       # the melody: the strongest note with that name
+            same = np.arange(pc, audio.N_NOTES, 12)
+            i = same[np.argmax(shown[same])]
+            if shown[i] > 0.02:
+                melody[NOTE_COLS[i]] = True
+        for c in np.nonzero(height > 0)[0]:
+            n = min(ROWS, int(math.ceil(height[c] - 0.15)))
+            for b in range(n):                                # b = rows above the bottom
+                top = b == n - 1
+                whiten = (min(1.0, 0.7 * strike[c] + (0.35 if melody[c] else 0.0)) if top else 0.0)
+                out[ROWS - 1 - b, c] = color + (hi - color) * whiten
 
     def beat_light(self):
         """How bright the latest beat still is, 0..1 (v2)."""
@@ -409,7 +410,7 @@ class Equalizer:
         fade = (0.55 + (0.35 * self.buildup if v2 else 0.0)) * (1 - 0.7 * solid)   # bar tops fade to the highlight
         notes = self.style == "v3"
         if notes:
-            self._draw_notes(out, color, hi, light)
+            self._draw_notes(out, color, hi)
         for b in range(0 if notes else ROWS):                  # b = rows above the bottom
             row = ROWS - 1 - b
             k = np.clip(self.level - b, 0, 1)

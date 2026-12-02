@@ -1357,8 +1357,8 @@ def main():
             "v1": "One big white flash when the music drops after a quiet part.",
             "v2": "Flashes on big hits and drops, with a shockwave; bass notes and kicks light up "
                   "patterns that change every 8 beats.",
-            "v3": "The actual notes: each row is an octave (bass at the bottom), each column a note "
-                  "C..B. The melody glows brighter and lights its F-key."}[s["eq_style"]])
+            "v3": "The actual notes, low on the left and high on the right. Strong notes are tall, "
+                  "solid columns; the melody gets the brightest top."}[s["eq_style"]])
         eq_note.config(text="On for this key." if s["effect"] == "equalizer" else
                        "Off for this key: choose Equalizer at the top right to use it.")
         if swap_var.get() in ("", name):
