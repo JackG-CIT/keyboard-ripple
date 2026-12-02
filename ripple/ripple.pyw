@@ -783,6 +783,10 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except (AttributeError, OSError):
         pass
+    try:                                      # Windows wakes sleeping threads in ~15.6 ms steps by default, which
+        ctypes.windll.winmm.timeBeginPeriod(1)    # turned 60 fps into ~30: ask for 1 ms steps while Ripple runs
+    except (AttributeError, OSError):
+        pass
     s = load_settings()
     engine = Engine(s)
     root = tk.Tk()
