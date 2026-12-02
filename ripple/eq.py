@@ -81,6 +81,13 @@ GRID_MIN, GRID_MAX = 0.33, 0.75        # seconds per beat (180 .. 80 beats per m
 GRID_TOL = 0.07                        # a hit within this of a beat is on it
 GRID_LOST = 4
 PULSE_MAX = 0.4                        # v5 pulse at 100% on its slider
+# v5 pulse shapes (v2's), picked by what's happening so the same situation always looks the same:
+# just after a drop -> burst from the middle; build-up -> rise from the bottom; a drum fill -> sweep across;
+# normal groove -> full board every 4th beat, left/right halves in between.
+SHAPE_DROP = 1.5                       # seconds after a drop that beats burst
+SHAPE_BUILD = 0.35                     # build-up level (0..1) for rising beats
+FILL_HITS = 2                          # this many off-beat drum hits within the last beat = a fill
+SHAPE_GAIN = 0.5                       # shape brightness at full pulse strength (full board ~ v4's pulse)
 DRUM_EXTRA = 4.0                       # while drums play, a big flash must stand out this much more than usual
                                        # (the pulse already marks ordinary drum hits)
 # v4 big flashes are judged against the whole song too, not just the last 30 s: after a long quiet stretch,
@@ -282,6 +289,8 @@ class Equalizer:
         self.next_beat = None                  # v5: when the next beat is due
         self.beat_ok_t = -99.0                 # v5: last time a real hit landed on the beat
         self.pulse_strength = 0.6
+        self.shapes = collections.deque()      # v5: (time, shape, beat number, strength) of recent pulses
+        self.shape_n = 0
         self.song_loud = None
         self.low = 24                          # the leftmost note shown (24 = C4)
         self.recent_main = collections.deque()  # (time, main note) over WINDOW_SPAN
@@ -531,9 +540,17 @@ class Equalizer:
                 amt = PULSE_MAX * self.pulse_strength
             else:
                 amt = PULSE_AMT
-            if drum and loud_part and amt > 0 and self.t - self.pulse_t >= PULSE_GAP:
-                self.pulse_t, self.pulse = self.t, amt
+            building = self.style == "v5" and self.buildup >= SHAPE_BUILD   # v5 also pulses through build-ups
+            if drum and (loud_part or building) and amt > 0 and self.t - self.pulse_t >= PULSE_GAP:
+                self.pulse_t = self.t
+                if self.style == "v5":                        # a shaped pulse
+                    self.shapes.append((self.t, self._shape(), self.shape_n, amt / PULSE_MAX))
+                    self.shape_n += 1
+                else:
+                    self.pulse = amt
         self.pulse *= math.exp(-dt / PULSE_DECAY)
+        while self.shapes and self.t - self.shapes[0][0] > BEAT_LIFE:
+            self.shapes.popleft()
         return dropped
 
     def _notes(self, x, rate, dt):
@@ -718,6 +735,21 @@ class Equalizer:
         target = float(np.clip((noisy - MOOD_CALM) / (MOOD_ENERGETIC - MOOD_CALM), 0, 1))
         self.mood += (target - self.mood) * min(1.0, dt / MOOD_TIME)
 
+    def _shape(self):
+        """v5: which of v2's shapes this beat gets, from what the music is doing right now."""
+        if self.t - self.drop_t < SHAPE_DROP:
+            return "burst"                                    # just dropped: rings out from the middle
+        if self.buildup >= SHAPE_BUILD:
+            return "rise"                                     # building up: climbs from the bottom
+        if self.beat_len and self.beat_at is not None:
+            offbeat = [h for h in self.drum_hits
+                       if abs(((h - self.beat_at) / self.beat_len + 0.5) % 1 - 0.5) * self.beat_len > GRID_TOL]
+            now = sum(1 for h in offbeat if 0 < self.t - h <= self.beat_len * 1.01)
+            usual = len(offbeat) * self.beat_len / GRID_SPAN  # off-beat hits per beat, lately
+            if now >= FILL_HITS and now >= 2 * usual + 1:
+                return "sweep"                                # a fill: much busier than this song usually is
+        return "pulse" if self.shape_n % 4 == 0 else "halves" # groove: full board every 4th beat, halves between
+
     def _on_beat(self, t):
         """v5: note a drum hit at time t; True if it lands on the beat (and the beat hasn't pulsed yet)."""
         self.drum_hits.append(t)
@@ -895,7 +927,12 @@ class Equalizer:
                 k = np.clip(self.level - b, 0, 1)[:, None] * bars
                 out[ROWS - 1 - b, cols] += (bc - out[ROWS - 1 - b, cols]) * k
         if drops and self.pulse > 0.01:
-            out += (hi - out) * self.pulse                    # v4/v5 drum pulse
+            out += (hi - out) * self.pulse                    # v4 drum pulse
+        if drops and self.shapes:                             # v5 shaped pulses
+            m = np.zeros((ROWS, COLS))
+            for t0, kind, n, strength in self.shapes:
+                m = np.maximum(m, beat_mask(kind, self.t - t0, n) * strength * SHAPE_GAIN)
+            out += (hi - out) * np.clip(m, 0, 1)[..., None]
         if drops and self.flash > 0.01:
             out += (hi - out) * self.flash * (0.75 if v2 else 0.85) * self.flash_scale()
         if notes:
