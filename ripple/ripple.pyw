@@ -38,7 +38,7 @@ Y_SCALE = 1.15
 
 DEFAULTS = {"color": "#00ffff", "bg": "#00003c", "random": False,
             "speed": 22.0, "reach": 4.0, "width": 1.2, "flash": 0.35, "glow_keys": 8,
-            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
+            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
             "bg_level": 35.0, "strength": 2.0,
             "mode": "ripple", "m_bright": 100.0, "m_sens": 1.0, "m_idle": 5.0, "m_fade": 0.6, "m_boost": 2.5, "lead_count": 2, "lead_fade": 0.25,
             "audio_colors": ["#0040ff", "#00e0ff", "#9b30ff"],
@@ -47,7 +47,7 @@ MAIN_MODES = [("ripple", "Ripple"), ("native", "Chroma Studio (release lights)")
 ARCHIVED_MODES = [("frow", "F-row piano + ripple"), ("audio", "Audio reactive"), ("piano", "Glowing piano")]
 MODES = MAIN_MODES + ARCHIVED_MODES
 MUSIC_MODES = ("frow", "audio", "piano")
-MUSIC_FPS = 40
+MUSIC_FPS = 60
 PRESETS = [("Cyan", "#00ffff"), ("Blue", "#0078ff"), ("Purple", "#9b30ff"),
            ("Pink", "#ff3ca0"), ("Red", "#ff2020"), ("Orange", "#ff8000"),
            ("Yellow", "#ffe000"), ("Green", "#00ff50"), ("White", "#ffffff")]
@@ -55,6 +55,12 @@ PRESETS = [("Cyan", "#00ffff"), ("Blue", "#0078ff"), ("Purple", "#9b30ff"),
 BACKGROUNDS = {"#00ffff": "#00282e", "#0078ff": "#000c3c", "#9b30ff": "#1c0038",
                "#ff3ca0": "#320018", "#ff2020": "#340000", "#ff8000": "#321000",
                "#ffe000": "#2c2000", "#00ff50": "#002a0a", "#ffffff": "#141418"}
+# Color schemes: a wave/bar color with a background picked to go with it. One click sets both.
+# Backgrounds are scaled by "Background brightness", so they're about as bright as BACKGROUNDS.
+SCHEMES = [("Deep sea", "#0060ff", "#00143c"), ("Treasure", "#ff8c00", "#2a1000"),
+           ("Cursed", "#00ff9c", "#002a1a"), ("Blood moon", "#ff0020", "#320004"),
+           ("Synthwave", "#ff00c8", "#1a0040"), ("Ice", "#00d0ff", "#002434"),
+           ("Christmas", "#ff1020", "#003812")]        # red bars on pine green; white flashes = snow
 
 
 def matching_bg(color):
@@ -104,7 +110,7 @@ KEYMAP = build_keymap()
 SLOT_VKS = {0x7C: "F1", 0x7D: "F2", 0x7E: "F3", 0x7F: "F4", 0x80: "F5", 0x81: "F6",
             0x82: "F7", 0x83: "F8", 0x84: "F9", 0x85: "F10"}
 SLOT_KEYS = ("color", "bg", "random", "waves", "mouse_waves", "speed", "reach", "width", "flash", "glow_keys",
-             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops")
+             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid")
 EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)")]
 LOOK_KEYS = ("bg_level", "strength", "wave_boost")       # shared by all keys before they became per key
 COLOR_KEYS = ("color", "bg")
@@ -117,7 +123,8 @@ MOVED = {"F1": "F9", "F2": "F6", "F3": "F7", "F4": "F1", "F5": "F4", "F6": "F8",
 OLD_COLORS = {"F1": "#00ffff", "F2": "#0078ff", "F3": "#9b30ff", "F4": "#ff2020", "F5": "#00ff50",
               "F6": "#ffffff", "F8": "#ff8000", "F9": "#ff3ca0", "F10": "#ffe000"}
 RANGES = {"speed": (5, 60), "reach": (1, 12), "width": (0.5, 4), "flash": (0.1, 6), "glow_keys": (0, 15),
-          "bg_level": (0, 100), "strength": (1, 4), "wave_boost": (0, 100), "eq_sens": (0.3, 3)}
+          "bg_level": (0, 100), "strength": (1, 4), "wave_boost": (0, 100), "eq_sens": (0.3, 3),
+          "eq_white": (0, 100), "eq_solid": (0, 100)}
 SLOT_CELLS = {name: (0, 3 + i) for i, name in enumerate(SLOT_COLORS)}   # where a slot's key sits: F1..F10
 SHOT_CELL = (1, 17)            # PgUp
 WINDOW_SLOT = "F7"             # pressing this slot's key twice also opens the window
@@ -574,10 +581,11 @@ class Engine(threading.Thread):
             lit = glow.layer(t0, s)          # also expires keys while another mode is showing
             if equalizer and self.music.cap.rate:
                 self.eq = self.eq or eq.Equalizer()
-                self.eq.step(self.music.cap.latest(eq.FFT), self.music.cap.rate, dt, s["eq_sens"])
+                self.eq.step(self.music.cap.latest(eq.FFT), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"])
             base = None
             if equalizer and self.eq:
-                base = self.eq.frame(np.broadcast_to(shown_bg(s), (ROWS, COLS, 3)), rgb(s["color"]), s["eq_drops"])
+                base = self.eq.frame(np.broadcast_to(shown_bg(s), (ROWS, COLS, 3)), rgb(s["color"]), s["eq_drops"],
+                                     s["eq_white"] / 100, s["eq_solid"] / 100)
             frame = render(waves, t0, s, lit, base) if ripple_on else None
             if musical and not equalizer:
                 self.music.step(dt, s)
@@ -597,7 +605,8 @@ class Engine(threading.Thread):
             k = max(0.0, 1.0 - (t0 - mouse_t) / min(1.5, s["flash"]))
             mouse = np.broadcast_to(bg + (mouse_col - bg) * k, (9, 7, 3))
             if equalizer and self.eq:
-                mouse = np.broadcast_to(self.eq.mouse(rgb(s["color"]), s["eq_drops"]), (9, 7, 3))
+                mouse = np.broadcast_to(self.eq.mouse(rgb(s["color"]), s["eq_drops"], s["eq_white"] / 100,
+                                                           s["eq_solid"] / 100), (9, 7, 3))
             elif musical and not equalizer:
                 mouse = np.broadcast_to(self.music.mouse(s), (9, 7, 3))
             ms = to_grid(mouse * (master / 100))
@@ -636,6 +645,8 @@ def clean_slot(slot, fallback):
             ok = is_color(v)
         elif k == "effect":
             ok = v in dict(EFFECTS)
+        elif k == "eq_style":
+            ok = v in eq.STYLES
         elif k in RANGES:
             ok = isinstance(v, (int, float)) and not isinstance(v, bool) and RANGES[k][0] <= v <= RANGES[k][1]
         else:
@@ -1018,21 +1029,38 @@ def main():
         b.pack(side="left", padx=(P(2), 0))
         effect_buttons[k] = b
 
-    tabs = ttk.Notebook(ed, style="TNotebook")
-    tabs.pack(fill="both", expand=True, pady=(P(12), 0))
+    # everything on one page, in three columns: look | typing | equalizer
+    cols = ttk.Frame(ed, style="Panel.TFrame")
+    cols.pack(fill="both", expand=True, pady=(P(4), 0))
+    COL_W = P(330)
 
-    def tab(text):
-        f = ttk.Frame(tabs, style="Panel.TFrame", padding=(P(6), P(6), P(6), P(8)))
-        tabs.add(f, text=text)
+    def column(first=False):
+        f = ttk.Frame(cols, style="Panel.TFrame")
+        f.pack(side="left", fill="y", padx=(0 if first else P(28), 0))
+        ttk.Frame(f, style="Panel.TFrame", width=COL_W, height=1).pack()     # keeps the columns even
         return f
 
-    t_look, t_waves, t_lit, t_eq = tab("Look"), tab("Waves"), tab("Lit keys"), tab("Equalizer")
+    t_look, t_waves, t_eq = column(True), column(), column()
+    t_lit = t_waves
 
     def slider(parent, text, key, step, fmt="{:g}"):
         sl = slot_sliders[key] = Slider(parent, text, key, *RANGES[key], step, fmt)
         return sl
 
     # Look
+    section(t_look, "Color schemes")
+    schemes = ttk.Frame(t_look, style="Panel.TFrame")
+    schemes.pack(anchor="w")
+    for i, (name, col, bg) in enumerate(SCHEMES):
+        cell = ttk.Frame(schemes, style="Panel.TFrame")
+        cell.grid(row=i // 4, column=i % 4, padx=(0, P(8)), pady=(0, P(4)), sticky="n")
+        apply = lambda col=col, bg=bg: change(color=col, bg=bg, random=False)
+        c = chip(cell, 30, apply)
+        paint_chip(c, col, bg)
+        c.pack()
+        lab = ttk.Label(cell, text=name, style="Dim.TLabel", cursor="hand2")
+        lab.bind("<Button-1>", lambda _e, apply=apply: apply())
+        lab.pack()
     section(t_look, "Wave color")
     swatches = ttk.Frame(t_look, style="Panel.TFrame")
     swatches.pack(anchor="w")
@@ -1060,7 +1088,7 @@ def main():
     slider(t_look, "Wave boost (brighter crest)", "wave_boost", 5, "{:g}%")
 
     # Waves
-    section(t_waves, "When you type")
+    section(t_waves, "Waves when you type")
     toggle(t_waves, "Send waves  (off = only the pressed key lights up)", "waves")
     mouse_box = toggle(t_waves, "Mouse clicks send a wave too", "mouse_waves")
     slider(t_waves, "Speed", "speed", 1, "{:g} keys/s")
@@ -1068,21 +1096,39 @@ def main():
     slider(t_waves, "Thickness", "width", 0.1)
 
     # Lit keys
-    section(t_lit, "Keys that stay lit after a press")
+    section(t_lit, "Keys that stay lit")
     slider(t_lit, "Stay lit for", "flash", 0.1, "{:g} s")
     slider(t_lit, "Most keys lit at once  (0 = off)", "glow_keys", 1)
-    ttk.Label(t_lit, text="Older keys fade out quickly when newer ones push past the limit.\n"
+    ttk.Label(t_lit, text="Older keys fade out when newer ones push past the limit. "
                           "Use Hide typing when entering passwords.",
-              style="Dim.TLabel", justify="left").pack(anchor="w", pady=(P(10), 0))
+              style="Dim.TLabel", justify="left", wraplength=COL_W).pack(anchor="w", pady=(P(8), 0))
 
     # Equalizer
-    section(t_eq, "Music bars across the keyboard")
+    section(t_eq, "Equalizer (music bars)")
     eq_note = ttk.Label(t_eq, style="Dim.TLabel", justify="left")
     eq_note.pack(anchor="w")
     slider(t_eq, "Sensitivity  (higher = taller bars)", "eq_sens", 0.1, "{:g}x")
-    toggle(t_eq, "Drop mode  (dim quiet parts, flash when the music drops)", "eq_drops")
+    toggle(t_eq, "Drop mode  (dim quiet parts, flash on drops)", "eq_drops")
+    style_row = ttk.Frame(t_eq, style="Panel.TFrame")
+    style_row.pack(anchor="w", pady=(P(6), 0))
+    ttk.Label(style_row, text="Drop style").pack(side="left", padx=(0, P(8)))
+    style_buttons = {}
+    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats + patterns")):
+        b = ttk.Button(style_row, text=text, style="Seg.TButton", command=lambda k=k: change(eq_style=k))
+        b.pack(side="left", padx=(0, P(2)))
+        style_buttons[k] = b
+    style_note = ttk.Label(t_eq, style="Dim.TLabel", justify="left", wraplength=COL_W)
+    style_note.pack(anchor="w", pady=(P(4), 0))
+    slider(t_eq, "Whites  (lower = your color instead)", "eq_white", 5, "{:g}%")
+    slider(t_eq, "Bar color strength  (more solid)", "eq_solid", 5, "{:g}%")
+    contrast_row = ttk.Frame(t_eq, style="Panel.TFrame")
+    contrast_row.pack(anchor="w", pady=(P(8), 0))
+    ttk.Button(contrast_row, text="Max contrast",
+               command=lambda: change(bg_level=0.0, eq_solid=100.0, eq_white=100.0)).pack(side="left")
+    ttk.Label(contrast_row, text="black background, solid full-color\nbars, full-white flashes", style="Dim.TLabel",
+              justify="left").pack(side="left", padx=(P(8), 0))
     ttk.Label(t_eq, text="Bass is on the left, treble on the right. It reacts to all sound on the PC.",
-              style="Dim.TLabel").pack(anchor="w", pady=(P(8), 0))
+              style="Dim.TLabel", wraplength=COL_W, justify="left").pack(anchor="w", pady=(P(8), 0))
 
     # Key tools
     def reset_slot():
@@ -1303,6 +1349,11 @@ def main():
         mouse_box.state(["!disabled"] if s["waves"] else ["disabled"])
         for k, b in effect_buttons.items():
             b.configure(style="SegOn.TButton" if s["effect"] == k else "Seg.TButton")
+        for k, b in style_buttons.items():
+            b.configure(style="SegOn.TButton" if s["eq_style"] == k else "Seg.TButton")
+        style_note.config(text="Flashes on big hits and drops, with a shockwave; bass notes and kicks light up "
+                               "patterns that change every 8 beats." if s["eq_style"] == "v2" else
+                          "One big white flash when the music drops after a quiet part.")
         eq_note.config(text="On for this key." if s["effect"] == "equalizer" else
                        "Off for this key: choose Equalizer at the top right to use it.")
         if swap_var.get() in ("", name):

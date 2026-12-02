@@ -1,7 +1,11 @@
-﻿"""Equalizer with a built-in drop mode, drawn on the keyboard's 17 columns.
+"""Equalizer with a built-in drop mode, drawn on the keyboard's 17 columns.
 
-Quiet sections dim the board; when the music jumps back up after a quieter stretch (a drop),
-the whole keyboard flashes and the bars stay at full brightness for a few seconds.
+Two drop styles, picked per key:
+  v1  Classic: quiet sections dim the board; when the music jumps back up after a quieter stretch
+      (a drop), the whole keyboard flashes and the bars stay at full brightness for a few seconds.
+  v2  Beats + patterns: drops are easier to trigger and send a shockwave out from the middle, bass
+      kicks light up patterns across the board (the pattern changes every 8 beats and on every drop),
+      and build-ups get brighter and whiter as they climb.
 Pure numpy so it can be tested with generated sound.
 """
 import collections
@@ -18,11 +22,73 @@ FALL = 14.0                            # rows per second a bar drops
 PEAK_FALL = 3.0                        # rows per second a peak dot drops
 TILT_DB = 2.0                          # per octave; music has more bass, this evens the bars out
 SONG_FADE = 0.4                        # dB per second the song's usual loud level forgets
-QUIET_DB = 6.0                         # this far below the usual level = a quiet part
-DROP_RISE_DB = 7.0                     # a jump this big, back near the usual level, after a quiet part = a drop
-DROP_GAP = 4.0                         # seconds between drops
-DROP_GLOW = 3.0                        # seconds of full brightness after a drop
 CALM_DIM = 0.45                        # brightness during quiet sections
+STYLES = ("v1", "v2")
+# quiet: this far below the usual level = a quiet part
+# rise: a jump this big, back within `near` of the usual level, after a quiet part = a drop
+# gap: seconds between drops; heard: seconds of sound needed first; glow: seconds of full brightness after
+DROP = {"v1": dict(quiet=6.0, rise=7.0, near=3.0, gap=4.0, heard=3.0, glow=3.0),
+        "v2": dict(quiet=4.0, rise=5.0, near=4.0, gap=2.5, heard=2.0, glow=4.0)}
+
+# v2 beats: a kick is the bass jumping this far above its recent average
+BEAT_WIN = 512                         # short window so kicks are sharp
+BEAT_HZ = (40.0, 160.0)
+BEAT_DB = 5.0
+BEAT_MIN_GAP = 0.24                    # seconds; faster than ~250 bpm is not a kick
+# v2 hits and drops. Everything is measured against this song's own recent history, not one loudest
+# moment, so a quiet song, a loud song and the 2nd chorus all behave the same way.
+HIT_WIN = 512                          # samples for "how loud is it right now" (~45 ms)
+HISTORY = 30.0                         # seconds of song the loud level comes from
+LOUD_PCT = 90                          # the song's loud level: louder than 90% of the last 30 s
+CONTEXT = 4.0                          # seconds of "what it has sounded like just now"
+HIT_ATTACK = 6.0                       # dB jump within ATTACK_WIN: a new sound, not a held one getting louder
+ATTACK_WIN = 0.175                     # seconds
+KICK_JUMP_WIN = 0.025                  # seconds; a kick is the bass rising over this long
+HIT_NEAR = 2.0                         # within this of the loud level
+HIT_STAND = 5.0                        # this far above the last few seconds
+HIT_PEAK = 1.0                         # ...or this far ABOVE the loud level: a new high always counts
+HIT_GAP = 0.4                          # seconds between hits
+HIT_WARMUP = 8.0                       # seconds of a song heard before hits start
+DROP_QUIET = 8.0                       # the last few seconds were this far under the loud level = a quiet part
+DROP_NEAR = -1.0                       # a drop has to actually get loud, not just louder
+PATTERNS = ("pulse", "sweep", "halves", "burst", "rise")
+PATTERN_BEATS = 8                      # beats before the pattern changes
+BEAT_LIFE = 0.45                       # seconds a beat's light lasts
+COL_X = np.arange(COLS, dtype=float) - FIRST_COL          # 0..16 across the used columns
+USED = (COL_X >= 0) & (COL_X < N_BANDS)
+MID_X = (N_BANDS - 1) / 2
+UP = (ROWS - 1 - np.arange(ROWS, dtype=float))[:, None]   # rows above the bottom
+
+
+def beat_mask(kind, age, n):
+    """(ROWS, COLS) light, 0..1, for beat number n of a pattern, `age` seconds after the kick."""
+    x = np.broadcast_to(COL_X[None, :], (ROWS, COLS))
+    fade = math.exp(-age / 0.14)
+    if kind == "pulse":                    # the whole board
+        m = np.full((ROWS, COLS), 0.8 * fade)
+    elif kind == "sweep":                  # a bar of light runs across, alternating direction
+        p = age * 70.0
+        p = p if n % 2 == 0 else N_BANDS - 1 - p
+        m = np.exp(-((x - p) / 1.6) ** 2) * math.exp(-age / 0.3)
+    elif kind == "halves":                 # left, right, left, right
+        side = (x < MID_X) if n % 2 == 0 else (x > MID_X)
+        m = side * fade
+    elif kind == "burst":                  # a ring out from the middle
+        r = age * 45.0
+        m = np.exp(-((np.abs(x - MID_X) - r) / 1.5) ** 2) * math.exp(-age / 0.3)
+    else:                                  # "rise": a line climbing from the bottom row
+        h = age * 18.0
+        m = np.broadcast_to(np.exp(-((UP - h) / 0.8) ** 2) * math.exp(-age / 0.35), (ROWS, COLS))
+    return np.where(USED[None, :], m, 0.0)
+
+
+def shock_mask(age):
+    """A drop's shockwave: an oval ring out from the middle of the keyboard."""
+    x = COL_X[None, :]
+    y = (np.arange(ROWS, dtype=float) - (ROWS - 1) / 2)[:, None] * 2.2
+    d = np.sqrt((x - MID_X) ** 2 + y ** 2)
+    m = np.exp(-((d - age * 30.0) / 2.0) ** 2) * math.exp(-age / 0.6)
+    return np.where(USED[None, :], m, 0.0)
 
 
 class Equalizer:
@@ -41,6 +107,19 @@ class Equalizer:
         self.bass = 0.0
         self.rate = None
         self.edges = None
+        self.style = "v1"
+        # v2
+        self.kick_avg = None                   # its recent average
+        self.beat_t = -99.0
+        self.beat_n = 0
+        self.beats = collections.deque()       # (time, pattern, n, strength)
+        self.pattern = 0
+        self.buildup = 0.0                     # 0..1 while a quiet part climbs back up
+        self.hist_t, self.hist_v = collections.deque(), collections.deque()    # loudness over HISTORY, no silence
+        self.short = collections.deque()                                # (time, loudness) over ATTACK_WIN
+        self.kicks = collections.deque()                                # (time, bass dB) over KICK_JUMP_WIN
+        self.hit_t = -99.0
+        self.hit_amt = 0.0
 
     def _bands(self, rate):
         f = np.fft.rfftfreq(FFT, 1 / rate)
@@ -50,11 +129,15 @@ class Equalizer:
         lo, up = idx[:-1], np.maximum(idx[1:], idx[:-1] + 1)       # at least one bin per band
         mid = np.sqrt(cuts[:-1] * cuts[1:])
         self.tilt = TILT_DB * np.log2(mid / LOW_HZ)
+        fb = np.fft.rfftfreq(BEAT_WIN, 1 / rate)
+        a = max(1, int(np.searchsorted(fb, BEAT_HZ[0])))
+        self.kick_bins = (a, max(int(np.searchsorted(fb, BEAT_HZ[1])), a + 1))
         return lo, up
 
-    def step(self, x, rate, dt, sens=1.0):
+    def step(self, x, rate, dt, sens=1.0, style="v1"):
         """x: the latest samples (mono float). Returns True on the frame a drop is detected."""
         self.t += dt
+        self.style = style if style in DROP else "v1"
         if rate != self.rate:
             self.rate, self.edges = rate, self._bands(rate)
         x = np.asarray(x[-FFT:], float)
@@ -76,7 +159,13 @@ class Equalizer:
         self.peak = np.maximum(self.level, self.peak - dt * PEAK_FALL)
         self.bass = float(np.clip(self.level[:3].mean() / ROWS, 0, 1))
 
-        # drop mode. Silence (a pause, the gap between songs) is left out entirely.
+        if self.style == "v2":
+            return self._v2(x, dt, silent)
+        self.beats.clear()
+        self.buildup = 0.0
+
+        # v1 drop mode. Silence (a pause, the gap between songs) is left out entirely.
+        p = DROP["v1"]
         dropped, calm = False, 0.0
         if silent:
             self.heard = 0.0                   # a pause starts over: resuming is not a drop
@@ -91,37 +180,161 @@ class Equalizer:
             while self.recent and self.t - self.recent[0][0] > 3.0:
                 self.recent.popleft()
             low = min((f for _t, f in self.recent), default=self.fast)
-            dropped = (self.song - self.fast < 3.0 and self.fast - low > DROP_RISE_DB
-                       and self.song - low > QUIET_DB and self.heard > 3.0 and self.t - self.drop_t > DROP_GAP)
+            dropped = (self.song - self.fast < p["near"] and self.fast - low > p["rise"]
+                       and self.song - low > p["quiet"] and self.heard > p["heard"]
+                       and self.t - self.drop_t > p["gap"])
             calm = float(np.clip((self.song - self.fast - 3.0) / 8.0, 0, 1))   # 1 = well into a quiet part
         if dropped:
             self.drop_t, self.flash = self.t, 1.0
         self.flash *= math.exp(-dt / 0.3)
-        after = float(np.clip(1 - (self.t - self.drop_t) / DROP_GLOW, 0, 1))
+        after = float(np.clip(1 - (self.t - self.drop_t) / p["glow"], 0, 1))
         self.energy = max(after, 1 - calm)
         return dropped
 
-    def frame(self, bg, color, drops=True):
-        """bg: (ROWS, COLS, 3) background; color: rgb bar color. Returns a new frame."""
+    def _v2(self, x, dt, silent):
+        """Hits: a sudden sound that is among the loudest of the song AND stands out from the last few
+        seconds; the flash is as strong as it stands out. A hit right after a quiet part is a drop."""
+        p = DROP["v2"]
+        now = 10 * math.log10(float(np.mean(x[-HIT_WIN:] ** 2)) + 1e-12)
+        hit = dropped = False
+        calm = 0.0
+        if silent:
+            self.heard = 0.0                   # a pause starts over: resuming is not a hit
+            self.fast = None
+            self.short.clear()
+            self.kicks.clear()
+            self.kick_avg = None
+        else:
+            self.heard += dt
+            self.fast = now if self.fast is None else self.fast + (now - self.fast) * min(1.0, dt / 0.25)
+            self.hist_t.append(self.t)
+            self.hist_v.append(now)
+            while self.hist_t and self.t - self.hist_t[0] > HISTORY:
+                self.hist_t.popleft()
+                self.hist_v.popleft()
+            self.short.append((self.t, now))
+            while self.t - self.short[0][0] > ATTACK_WIN:
+                self.short.popleft()
+        if not silent and len(self.hist_v) > 3.0 / dt:
+            v = np.fromiter(self.hist_v, float, len(self.hist_v))
+            t = np.fromiter(self.hist_t, float, len(self.hist_t))
+            loud = float(np.percentile(v, LOUD_PCT))
+            ctx = v[(t >= self.t - CONTEXT) & (t < self.t - 0.2)]
+            ctx_mid = float(np.median(ctx)) if len(ctx) > 0.5 / dt else loud
+            attack = now - min((v for _t, v in list(self.short)[:-1]), default=now)
+            stand = now - ctx_mid
+            big = (now >= loud - HIT_NEAR and stand >= HIT_STAND) or now >= loud + HIT_PEAK
+            hit = (attack >= HIT_ATTACK and big and self.heard > p["heard"]
+                   and self.t - self.hist_t[0] > HIT_WARMUP and self.t - self.hit_t > HIT_GAP)
+            # one drop per quiet part: the quiet stretch has to come after the last drop
+            dropped = (hit and loud - ctx_mid >= DROP_QUIET and now >= loud + DROP_NEAR
+                       and self.t - self.drop_t > max(p["gap"], CONTEXT))
+            calm = float(np.clip((loud - self.fast - 4.0) / 8.0, 0, 1))      # 1 = well into a quiet part
+            # build-up: a quiet part climbing back towards the loud level
+            floor = float(np.percentile(ctx, 10)) if len(ctx) > 0.5 / dt else loud
+            rise = float(np.clip((self.fast - floor) / max(1.0, loud - floor), 0, 1))
+            target = rise * min(1.0, calm * 3) if calm > 0.05 else 0.0
+            self.buildup += (target - self.buildup) * min(1.0, dt / 0.4)
+        else:
+            self.buildup *= math.exp(-dt / 0.4)
+        if hit:
+            self.hit_t = self.t
+            self.hit_amt = 1.0 if dropped else float(np.clip(
+                0.35 + max(0.0, stand - HIT_STAND) / 10 + (now - loud + HIT_NEAR) / 8, 0.3, 0.9))
+            self.flash = max(self.flash, self.hit_amt)
+        if dropped:
+            self.drop_t = self.t
+            self.pattern = (self.pattern + 1) % len(PATTERNS)       # every drop starts a fresh pattern
+            self.beat_n = 0
+        self.flash *= math.exp(-dt / 0.25)
+        after = float(np.clip(1 - (self.t - self.drop_t) / p["glow"], 0, 1))
+        self.energy = max(after, 1 - calm, self.buildup * 0.9)
+
+        # kicks / bass notes
+        if not silent:
+            w = x[-BEAT_WIN:]
+            spec = np.abs(np.fft.rfft(w * np.hanning(BEAT_WIN))) ** 2
+            a, b = self.kick_bins
+            k = 10 * math.log10(float(spec[a:b].sum()) + 1e-12)
+            if self.kick_avg is None:
+                self.kick_avg = k
+            # compare with the newest reading at least KICK_JUMP_WIN old (same at any frame rate)
+            while len(self.kicks) > 1 and self.t - self.kicks[1][0] >= KICK_JUMP_WIN - 1e-3:
+                self.kicks.popleft()
+            jump = k - (self.kicks[0][1] if self.kicks else k)
+            is_beat = (k - self.kick_avg > BEAT_DB and jump > 1.0 and self.t - self.beat_t > BEAT_MIN_GAP
+                       and self.heard > 1.0 and calm < 0.5)
+            self.kick_avg += (k - self.kick_avg) * min(1.0, dt / 1.2)
+            self.kicks.append((self.t, k))
+            if is_beat:
+                if self.beat_n and self.beat_n % PATTERN_BEATS == 0:
+                    self.pattern = (self.pattern + 1) % len(PATTERNS)
+                strength = 0.45 + 0.45 * after       # harder right after a drop
+                self.beats.append((self.t, PATTERNS[self.pattern], self.beat_n, strength))
+                self.beat_t = self.t
+                self.beat_n += 1
+        while self.beats and self.t - self.beats[0][0] > BEAT_LIFE:
+            self.beats.popleft()
+        return dropped
+
+    def beat_light(self):
+        """How bright the latest beat still is, 0..1 (v2)."""
+        if self.style != "v2" or not self.beats:
+            return 0.0
+        t0, _k, _n, strength = self.beats[-1]
+        return strength * math.exp(-(self.t - t0) / 0.15)
+
+    @staticmethod
+    def colors(color, white, solid):
+        """The bar color (more saturated with `solid`) and the highlight used wherever white used to be:
+        pure white at white=1, the bar color itself at white=0."""
+        color = np.asarray(color, float)
+        top = max(1.0, float(color.max()))
+        color = color * (1 + (255 / top - 1) * solid)                 # solid: full-strength version of the color
+        return color, color + (255 - color) * white
+
+    def frame(self, bg, color, drops=True, white=1.0, solid=0.0):
+        """bg: (ROWS, COLS, 3) background; color: rgb bar color. Returns a new frame.
+        white 0..1: how white flashes, bar tops, peaks and beats get (1 = white, 0 = the bar color).
+        solid 0..1: stronger bars: fully saturated, hard tops, less dimming in quiet parts."""
+        color, hi = self.colors(color, white, solid)
         out = np.array(bg, float, copy=True)
-        light = (CALM_DIM + (1 - CALM_DIM) * self.energy) if drops else 1.0
+        v2 = drops and self.style == "v2"
+        floor = CALM_DIM + (1 - CALM_DIM) * 0.6 * solid               # how dim quiet parts get
+        light = (floor + (1 - floor) * self.energy) if drops else 1.0
         cols = np.arange(N_BANDS) + FIRST_COL
+        fade = (0.55 + (0.35 * self.buildup if v2 else 0.0)) * (1 - 0.7 * solid)   # bar tops fade to the highlight
         for b in range(ROWS):                  # b = rows above the bottom
             row = ROWS - 1 - b
-            k = np.clip(self.level - b, 0, 1)[:, None]
-            tone = color + (255 - color) * (b / (ROWS - 1)) * 0.55     # whiter towards the top
-            out[row, cols] += (tone * light - out[row, cols]) * k
+            k = np.clip(self.level - b, 0, 1)
+            if solid:
+                k = np.clip((k - 0.5) * (1 + 6 * solid) + 0.5, 0, 1)   # hard edge instead of a soft top
+            tone = color + (hi - color) * (b / (ROWS - 1)) * fade
+            out[row, cols] += (tone * light - out[row, cols]) * k[:, None]
         top = np.clip(np.ceil(self.peak) - 1, 0, ROWS - 1).astype(int)
         show = self.peak > self.level + 0.3
         for i in np.nonzero(show)[0]:
-            out[ROWS - 1 - top[i], cols[i]] = 255 * 0.85 * light       # falling peak dot
+            out[ROWS - 1 - top[i], cols[i]] = hi * 0.85 * light        # falling peak dot
+        if v2:
+            age = self.t - self.drop_t
+            if age < 1.2:
+                out += (hi - out) * shock_mask(age)[..., None]
+            if self.beats:
+                tint = color + (hi - color) * 0.6                      # beats are a paler version of the color
+                m = np.zeros((ROWS, COLS))
+                for t0, kind, n, strength in self.beats:
+                    m = np.maximum(m, beat_mask(kind, self.t - t0, n) * strength)
+                out = np.maximum(out, out + (tint - out) * np.clip(m, 0, 1)[..., None])
         if drops and self.flash > 0.01:
-            out += (255 - out) * self.flash * 0.85
-        return out
+            out += (hi - out) * self.flash * (0.75 if v2 else 0.85)
+        return np.clip(out, 0, 255)
 
-    def mouse(self, color, drops=True):
-        light = (CALM_DIM + (1 - CALM_DIM) * self.energy) if drops else 1.0
+    def mouse(self, color, drops=True, white=1.0, solid=0.0):
+        color, hi = self.colors(color, white, solid)
+        floor = CALM_DIM + (1 - CALM_DIM) * 0.6 * solid
+        light = (floor + (1 - floor) * self.energy) if drops else 1.0
         c = color * (0.15 + 0.85 * self.bass) * light
         if drops:
-            c = c + (255 - c) * self.flash * 0.85
+            beat = self.beat_light() * 0.7 if self.style == "v2" else 0.0
+            c = c + (hi - c) * max(self.flash * 0.85, beat)
         return c

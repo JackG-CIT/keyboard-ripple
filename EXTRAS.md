@@ -14,20 +14,37 @@ and a screenshot key. You don't need any of them for the main lighting in the [R
 Music bars across the keyboard: 17 columns, **bass on the left and treble on the right**, rising from
 the bottom row in the slot's color, with a peak dot that falls back down.
 
-**Drop mode** (on by default) dims the keyboard during quiet parts of a song. When the music comes back
-in loud after a quieter stretch, the whole keyboard flashes and the bars stay at full brightness for a
-few seconds. Pausing and resuming doesn't count as a drop.
+**Drop mode** (on by default) dims the keyboard during quiet parts of a song and flashes it on the big
+moments. Pausing and resuming never counts. There are two styles, picked per slot:
+
+| Style | What flashes |
+|---|---|
+| **v2 Beats + patterns** (default) | Big hits flash, as strongly as they stand out from the rest of the song. A loud entrance after a quiet part is a **drop**: a full flash and a shockwave out from the middle. Bass notes and kicks light up patterns that change every 8 beats, and build-ups get brighter as they climb. |
+| **v1 Classic** | One big white flash when the music comes back in loud after a quieter stretch. Works for EDM; it tends to misfire on piano and other music with lots of natural loud/quiet swings. |
+
+v2 compares each moment with the last 30 seconds of the song, so quiet songs, loud songs and a second
+chorus all behave the same. It needs about 8 seconds of a song before the hit flashes start.
 
 **To use it:** pick a slot in Ripple, then click **Equalizer** at the top right of the editor. That
 slot's keybind now turns the equalizer on, and the other slots stay normal. Settings are in the
-**Equalizer** tab:
+right-hand column:
 - **Sensitivity:** raise it if the bars are too short.
 - **Drop mode:** turn off for steady bars with no dimming or flashes.
+- **Drop style:** v1 or v2, see above.
+- **Whites:** how white flashes, bar tops, peak dots and beats get. Lower it and they use the slot's
+  color instead, which keeps colors vivid.
+- **Bar color strength:** solid, fully saturated bars with hard tops and less dimming in quiet parts.
+- **Max contrast:** one click for a black background, full-strength bars and full-white flashes.
+
+For the most contrast, use red or blue on a black background (the Blood moon, Christmas or Deep sea
+schemes with **Max contrast**): those colors use a single LED each, so they're the deepest the keyboard
+can show.
 
 Good to know:
 - It listens to **everything your PC plays**, including games, Discord and videos, not just music.
   Nothing is recorded or saved.
 - Typing still sends waves on top, if that slot has waves on.
+- It reacts within about 10 to 20 ms of the sound, plus the time Synapse takes to update the keyboard.
 - Songs with heavy bass light up the left side more, and bright songs the right side.
 
 ## Archived music modes

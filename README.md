@@ -72,16 +72,19 @@ Ripple will then start hidden in the tray when you sign in. Add `-Remove` to the
 |---|---|
 | **Top bar** | Status, **Overall brightness** (all slots), and **Hide typing** |
 | **Keys** (left) | Your 10 slots. Click one to use it and edit it. **EQ** means it's set to the equalizer. |
-| **Editor** (right) | Settings for the selected slot only, in four tabs |
+| **Editor** (right) | Settings for the selected slot only, all on one page in three columns |
 | **Bottom** | **Keybinds…**, **Archived music modes…**, and **Give lights to Chroma Studio** |
 
 Closing the window hides it in the tray. To open it again, double-click the tray icon, or press the
 **F7** slot's keybind twice quickly. To quit, right-click the tray icon > **Quit**.
 
 ### Editing a slot
-Pick a slot on the left, then use the tabs. Every change applies at once and is saved automatically.
+Pick a slot on the left. Its settings fill the rest of the window in three columns: **look**,
+**typing** and **equalizer**. Every change applies at once and is saved automatically.
 
-**Look**
+**Look** (left column)
+- **Color schemes:** one click sets a wave color and a background that go together: Deep sea, Treasure,
+  Cursed, Blood moon, Synthwave, Ice and Christmas.
 - **Wave color:** click a color dot, **Custom color…**, or the big circle at the top. **Random color on
   every press** gives each key press its own color.
 - **Background:** the color of keys you're not pressing. **Match wave color** picks a dim version of the wave color.
@@ -89,18 +92,18 @@ Pick a slot on the left, then use the tabs. Every change applies at once and is 
 - **Wave strength:** how bright waves stay as they travel.
 - **Wave boost:** makes the front of each wave whiter, which helps dark colors like blue.
 
-**Waves**
+**Waves when you type** (middle column)
 - **Send waves:** turn off to have only the pressed key light up.
 - **Mouse clicks send a wave too:** a wave comes from the side of the keyboard when you click.
 - **Speed:** how fast waves travel. Slower waves are easier to see.
 - **Reach:** how far they go before fading out.
 - **Thickness:** how wide the wave front is.
 
-**Lit keys**
+**Keys that stay lit** (middle column)
 - **Stay lit for:** how long a pressed key keeps glowing.
 - **Most keys lit at once:** older keys fade out when newer ones go past this. 0 turns it off.
 
-**Equalizer:** optional music bars. See [EXTRAS.md](EXTRAS.md#equalizer).
+**Equalizer** (right column): optional music bars. See [EXTRAS.md](EXTRAS.md#equalizer).
 
 ### Organizing slots
 - **Move to [F#] > Swap** trades every setting between the current slot and another one. Use it to put
