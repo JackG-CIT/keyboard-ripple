@@ -71,6 +71,13 @@ MOOD_CALM, MOOD_ENERGETIC = 0.06, 0.16  # high-band noisiness for mood 0 and moo
 MOOD_GATE_DB = -40.0                   # ignore frames whose high band is this quiet (just hiss)
 MOOD_TIME = 6.0                        # seconds the mood takes to change
 CALM_FADE = 0.45                       # notes fade this much slower in calm songs
+# v3 familiarity: a note struck over and over (an accompaniment pattern) sinks into the background, so
+# the notes that aren't repeating (usually the melody) stand out. Strikes are counted over FAM_TIME.
+FAM_TIME = 6.0                         # seconds a strike is remembered for (fades out)
+FAM_FREE = 3.0                         # this many recent strikes before a note starts to sink
+FAM_SINK = 0.25                        # how fast it sinks per extra strike
+FAM_BG = 6.0                           # this many: background; it only gets the tall bar if nothing else can
+REATTACK = 0.2                         # a note jumping this much while still sounding = struck again
 NOTE_MAX = 5                           # at most this many notes lit at once: the strongest
 
 # v2 beats: a kick is the bass jumping this far above its recent average
@@ -179,6 +186,9 @@ class Equalizer:
         self.low = 24                          # the leftmost note shown (24 = C4)
         self.recent_main = collections.deque()  # (time, main note) over WINDOW_SPAN
         self.mood = 0.5                        # 0 = calm, 1 = energetic (v3 auto mood)
+        self.fam = np.zeros(audio.N_NOTES)     # recent strikes per note (familiarity)
+        self.prev_found = np.zeros(audio.N_NOTES)
+        self.sink = np.ones(audio.N_NOTES)     # 1 = normal, smaller = sunk into the background
         self.auto = True
 
     def _bands(self, rate):
@@ -376,8 +386,11 @@ class Equalizer:
         self.note_seen = np.where(found > 0, self.note_seen + dt, 0.0)
         found = np.where((self.note_seen >= NOTE_CONFIRM - 1e-6) | (found >= NOTE_STRONG), found, 0.0)
         lead = np.zeros(12) if silent else self.an.lead(dt, 1)        # the one main melody note
-        struck = (found > 0) & (self.note_lvl < 0.25)
+        struck = (found > 0) & ((self.note_lvl < 0.25) | (found - self.prev_found >= REATTACK))
+        self.prev_found = found
         self.struck_t = np.where(struck, self.t, self.struck_t)
+        self.fam = self.fam * math.exp(-dt / FAM_TIME) + struck
+        self.sink = 1.0 / (1.0 + FAM_SINK * np.maximum(0.0, self.fam - FAM_FREE))
         self.note_strike = np.where(struck, 1.0, self.note_strike * math.exp(-dt / NOTE_STRIKE))
         fade = NOTE_FADE * (CALM_FADE + (1 - CALM_FADE) * self.mood) if self.auto else NOTE_FADE
         self.note_lvl = np.maximum(found, self.note_lvl - dt * fade)
@@ -388,14 +401,21 @@ class Equalizer:
         lvl, main = self.note_lvl, -1
         fresh = np.nonzero((self.t - self.struck_t < NEW_MAIN) & (lvl >= NOTE_STRONG))[0]
         fresh = fresh[fresh >= 12]
-        held = np.nonzero(self.an.held & (lvl > 0.3))[0] if not silent else []
-        if len(fresh):
-            newest = fresh[self.struck_t[fresh] >= self.struck_t[fresh].max() - 0.03]
-            main = int(newest.max())
-        elif len(held):
-            main = int(held[np.argmax(lvl[held])])
-        elif lvl[12:].max() > 0.5:
-            main = 12 + int(lvl[12:].argmax())
+        held = np.nonzero(self.an.held & (lvl > 0.3))[0] if not silent else np.zeros(0, int)
+        # background notes (repeated a lot) only get the tall bar if no other note can have it
+        for allowed in (self.fam < FAM_BG, np.ones(audio.N_NOTES, bool)):
+            f, h = fresh[allowed[fresh]], held[allowed[held]]
+            strong = np.nonzero(allowed & (lvl > 0.5))[0]
+            strong = strong[strong >= 12]
+            if len(f):
+                newest = f[self.struck_t[f] >= self.struck_t[f].max() - 0.03]
+                main = int(newest.max())
+            elif len(h):
+                main = int(h[np.argmax(lvl[h])])
+            elif len(strong):
+                main = int(strong[np.argmax(lvl[strong])])
+            if main >= 0:
+                break
         old = self.main
         struck_now = main in fresh and lvl[main] >= lvl[old] + 0.1 and lvl[old] < 0.8 if old >= 0 else True
         if (main != old and old >= 0 and lvl[old] > 0.4 and self.t - self.main_t < MAIN_HOLD
@@ -448,7 +468,7 @@ class Equalizer:
         for i in np.nonzero(shown > 0.02)[0]:
             main = i == self.main
             tall = min(1.0, max(0.15, (shown[i] - 0.25) / 0.6)) * ROWS     # notes come in at ~0.6..0.9
-            tall = max(tall, MAIN_ROWS) if main else min(tall * OTHER_ROWS / ROWS, OTHER_ROWS)
+            tall = max(tall, MAIN_ROWS) if main else min(tall * OTHER_ROWS / ROWS, OTHER_ROWS) * self.sink[i]
             c = self.column(int(i))
             if c not in cols or main or (not cols[c][2] and tall > cols[c][0]):
                 cols[c] = (tall, self.note_strike[i], main)

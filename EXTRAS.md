@@ -35,6 +35,7 @@ right-hand column:
   one comes in, instead of the bars jumping with every wobble.
 - **Drop mode:** turn off for steady bars with no dimming or flashes.
 - **Drop style:** v1, v2 or v3, see above.
+- **Repeated notes sink** (v3): a note struck over and over, like a repeating accompaniment, shrinks into the background and can't take the tall bar, so the melody stands out. It recovers a few seconds after it stops repeating.
 - **Auto mood** (v3, on by default): listens for drums and cymbals. Calm songs without them, like solo piano, get no flashes and notes that linger like a held piano note; songs with a beat get flashes and drops as normal. It changes over about 6 seconds, so a quiet bar in a loud song doesn't switch it.
 - **Whites:** how white flashes, bar tops, peak dots and beats get. Lower it and they use the slot's
   color instead, which keeps colors vivid.
