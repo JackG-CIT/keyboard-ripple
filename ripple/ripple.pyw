@@ -38,7 +38,7 @@ Y_SCALE = 1.15
 
 DEFAULTS = {"color": "#00ffff", "bg": "#00003c", "random": False,
             "speed": 22.0, "reach": 4.0, "width": 1.2, "flash": 0.35, "glow_keys": 8,
-            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "slots": {}, "layout": 2, "active": "F1",
+            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
             "bg_level": 35.0, "strength": 2.0,
             "mode": "ripple", "m_bright": 100.0, "m_sens": 1.0, "m_idle": 5.0, "m_fade": 0.6, "m_boost": 2.5, "lead_count": 2, "lead_fade": 0.25,
             "audio_colors": ["#0040ff", "#00e0ff", "#9b30ff"],
@@ -118,11 +118,63 @@ OLD_COLORS = {"F1": "#00ffff", "F2": "#0078ff", "F3": "#9b30ff", "F4": "#ff2020"
               "F6": "#ffffff", "F8": "#ff8000", "F9": "#ff3ca0", "F10": "#ffe000"}
 RANGES = {"speed": (5, 60), "reach": (1, 12), "width": (0.5, 4), "flash": (0.1, 6), "glow_keys": (0, 15),
           "bg_level": (0, 100), "strength": (1, 4), "wave_boost": (0, 100), "eq_sens": (0.3, 3)}
-TOGGLE_VK = 0x82               # F7: twice = show window (once = its slot, like the others)
-SHOT_VK = 0x86                 # PgUp: copy the current screen to the clipboard
-# F3 sends F24 because Acer Quick Access reacts to F15; F15 still works too
-ALIAS = {0x87: 0x7E}
+SLOT_CELLS = {name: (0, 3 + i) for i, name in enumerate(SLOT_COLORS)}   # where a slot's key sits: F1..F10
+SHOT_CELL = (1, 17)            # PgUp
+WINDOW_SLOT = "F7"             # pressing this slot's key twice also opens the window
 DOUBLE_PRESS = 0.35
+MOD_VKS = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12}
+ACTIONS = list(SLOT_COLORS) + ["window", "screen"]
+ACTION_NAMES = {"window": "Open this window", "screen": "Copy the screen to the clipboard"}
+
+
+def bind(vk, *mods):
+    return {"vk": vk, "mods": list(mods)}
+
+
+# Synapse remaps the physical F1-F10 to F13-F22 so the normal F-keys keep working (Fn + F-key).
+# F3 sends F24 because some laptops (Acer) treat F15 as their mic key; F15 still works.
+DEFAULT_KEYS = {**{name: [bind(0x7C + i)] for i, name in enumerate(list(SLOT_COLORS)[:6])},
+                "F3": [bind(0x87), bind(0x7E)],
+                "F7": [bind(0x82)], "F8": [bind(0x83)], "F9": [bind(0x84)], "F10": [bind(0x85)],
+                "window": [], "screen": [bind(0x86)]}
+
+
+def clean_keys(keys):
+    out = copy.deepcopy(DEFAULT_KEYS)
+    if not isinstance(keys, dict):
+        return out
+    for action in ACTIONS:
+        got = keys.get(action)
+        if not isinstance(got, list):
+            continue
+        good = []
+        for b in got:
+            if (isinstance(b, dict) and isinstance(b.get("vk"), int) and 0 < b["vk"] < 255
+                    and isinstance(b.get("mods"), list) and all(m in MOD_VKS for m in b["mods"])):
+                good.append(bind(b["vk"], *sorted(set(b["mods"]))))
+        out[action] = good
+    return out
+
+
+_NAV = {0x21: "Page Up", 0x22: "Page Down", 0x23: "End", 0x24: "Home", 0x25: "Left", 0x26: "Up", 0x27: "Right",
+        0x28: "Down", 0x2D: "Insert", 0x2E: "Delete", 0x13: "Pause", 0x91: "Scroll Lock", 0x2C: "Print Screen",
+        0x6F: "Num /", 0x90: "Num Lock", 0xAD: "Mute", 0xAE: "Volume Down", 0xAF: "Volume Up",
+        0xB0: "Next Track", 0xB1: "Prev Track", 0xB3: "Play/Pause", 0x5B: "Win", 0x5D: "Menu"}
+
+
+def key_name(b):
+    vk = b["vk"]
+    if 0x70 <= vk <= 0x87:
+        name = f"F{vk - 0x6F}"
+    elif vk in _NAV:
+        name = _NAV[vk]
+    else:
+        u = ctypes.windll.user32
+        scan = u.MapVirtualKeyW(vk, 0)
+        buf = ctypes.create_unicode_buffer(32)
+        name = buf.value if scan and u.GetKeyNameTextW(scan << 16, buf, 32) else f"key {vk}"
+    order = [m for m in ("ctrl", "shift", "alt") if m in b["mods"]]
+    return "+".join([m.capitalize() for m in order] + [name])
 MOUSE_VKS = (0x01, 0x02, 0x04, 0x05, 0x06)
 _RR, _CC = np.mgrid[0:ROWS, 0:COLS].astype(float)
 
@@ -403,7 +455,7 @@ class Engine(threading.Thread):
 
     def shot_done(self, ok):
         """White ripple = copied, red = it failed."""
-        self.announcements.put((0, KEYMAP[SHOT_VK], rgb("#ffffff" if ok else "#ff0000")))
+        self.announcements.put((0, SHOT_CELL, rgb("#ffffff" if ok else "#ff0000")))
 
     def pick_color(self):
         if self.s["random"]:
@@ -434,9 +486,8 @@ class Engine(threading.Thread):
     def loop(self, chroma):
         get = ctypes.windll.user32.GetAsyncKeyState
         get.restype = ctypes.c_short
-        vks = list(KEYMAP) + list(MOUSE_VKS)
-        toggle_down, toggle_t = True, None
-        prev = {vk: True for vk in vks}      # ignore keys already held at start
+        prev = {}                            # vk -> was down; keys already held at start are ignored
+        window_t = -9.0
         pending = []
         glow = Glow()
         master, change = self.s["master"], -99.0
@@ -466,16 +517,28 @@ class Engine(threading.Thread):
                 self.eq = None                   # start fresh next time
             if musical != (self.music is not None):
                 self.set_music(musical)
-            for vk in vks:
+            bound = {}                       # vk -> [(action, mods)], rebuilt so key changes apply at once
+            for action, binds in s["keys"].items():
+                for b in binds:
+                    bound.setdefault(b["vk"], []).append((action, set(b["mods"])))
+            for vk in [*KEYMAP, *MOUSE_VKS, *[v for v in bound if v not in KEYMAP]]:
                 down = bool(get(vk) & 0x8000)
-                if down and not prev[vk]:
+                if down and not prev.get(vk, True):
                     prev[vk] = down
-                    act = ALIAS.get(vk, vk)
-                    if vk == SHOT_VK:
+                    held = {m for m, v in MOD_VKS.items() if get(v) & 0x8000}
+                    action = next((a for a, mods in bound.get(vk, ()) if mods == held), None)
+                    if action == "screen":
                         screenshot.copy_screen_async(self.shot_done)
                         continue
-                    if act in SLOT_VKS:
-                        self.actions.put(act)
+                    if action == "window":
+                        self.show_window.set()
+                        continue
+                    if action:
+                        if action == WINDOW_SLOT:
+                            if t0 - window_t <= DOUBLE_PRESS:
+                                self.show_window.set()
+                            window_t = t0
+                        self.actions.put(action)
                         continue             # its ripple is sent in the NEW color
                     if self.private:
                         continue
@@ -489,14 +552,6 @@ class Engine(threading.Thread):
                             last_mouse_wave = t0
                             waves.append((t0, MOUSE_ORIGIN, color, s["reach"]))
                 prev[vk] = down
-            down = bool(get(TOGGLE_VK) & 0x8000)
-            if down and not toggle_down:
-                if toggle_t is not None and t0 - toggle_t <= DOUBLE_PRESS:
-                    toggle_t = None
-                    self.show_window.set()
-                else:
-                    toggle_t = t0
-            toggle_down = down
             while not self.announcements.empty():
                 delay, origin, color = self.announcements.get()
                 pending.append((t0 + delay, origin, color, ANNOUNCE_REACH))
@@ -640,6 +695,7 @@ def load_settings():
     else:
         s["slots"] = {n: default_slot(n) for n in SLOT_COLORS}
     s["layout"] = 2
+    s["keys"] = clean_keys(old.get("keys"))
     if s["active"] not in s["slots"]:
         s["active"] = "F1"
     s.update(s["slots"][s["active"]])            # the engine reads the active slot from the top level
@@ -685,7 +741,6 @@ def main():
     root = tk.Tk()
     root.title("Razer Ripple")
     root.resizable(False, False)
-    vk_of = {name: vk for vk, name in SLOT_VKS.items()}
     names = {"F1": "Red", "F2": "Orange", "F3": "Yellow", "F4": "Green", "F5": "Blue", "F6": "Indigo",
              "F7": "Violet", "F8": "Random", "F9": "Custom", "F10": "Custom"}
     effect_names = dict(EFFECTS)
@@ -776,13 +831,13 @@ def main():
         refresh_mode()
 
     def announce(name):
-        vk = vk_of[name]
+        cell = SLOT_CELLS[name]
         if s["random"]:
             for i in range(6):                # rainbow = this key uses random colors
                 hue = np.array(colorsys.hsv_to_rgb(i / 6, 1, 1)) * 255
-                engine.announcements.put((i * 0.12, KEYMAP[vk], hue))
+                engine.announcements.put((i * 0.12, cell, hue))
         else:
-            engine.announcements.put((0.0, KEYMAP[vk], rgb(s["color"])))
+            engine.announcements.put((0.0, cell, rgb(s["color"])))
 
     def use_slot(name, show=True):
         store()                               # keep any slider still being dragged with its own key
@@ -940,7 +995,7 @@ def main():
 
     for name in SLOT_COLORS:
         make_row(name)
-    ttk.Label(keys, text="Click a key, or press it.\nF7 twice opens this window.",
+    ttk.Label(keys, text="Click a key, or press its keybind.\nF7 twice opens this window.",
               style="Dim.TLabel", justify="left").pack(anchor="w", padx=P(6), pady=(P(10), 0))
 
     # ---- editor ----------------------------------------------------------------
@@ -1127,6 +1182,105 @@ def main():
             color_button(lambda k=key: s[k], lambda col, k=key: s.__setitem__(k, col), "Piano color")
 
     ttk.Button(foot, text="Archived music modes...", command=open_archive).pack(side="right", padx=P(6))
+    binds_window = []
+
+    def open_keybinds():
+        """Every action and its keys. Change = press a new key; Add = an extra key; Clear = none."""
+        if binds_window and binds_window[0].winfo_exists():
+            binds_window[0].deiconify()
+            binds_window[0].lift()
+            return
+        win = tk.Toplevel(root, bg=PANEL)
+        win.title("Keybinds")
+        win.resizable(False, False)
+        binds_window[:] = [win]
+        box = ttk.Frame(win, style="Panel.TFrame", padding=P(16))
+        box.pack(fill="both")
+        ttk.Label(box, text="Keybinds", style="Head.TLabel").pack(anchor="w")
+        ttk.Label(box, text="Click Change, then press a key or a combo like Ctrl+Alt+1. Pick keys you don't\n"
+                            "type with: a bound key does its action instead of a wave. Esc cancels.",
+                  style="Dim.TLabel", justify="left").pack(anchor="w", pady=(0, P(8)))
+        grid = ttk.Frame(box, style="Panel.TFrame")
+        grid.pack(fill="x")
+        shown = {}
+
+        def text_of(action):
+            binds = s["keys"][action]
+            return ",  ".join(key_name(b) for b in binds) if binds else "not set"
+
+        def redraw():
+            for action, lab in shown.items():
+                lab.config(text=text_of(action), foreground=TEXT if s["keys"][action] else DIM)
+
+        def capture(action, add):
+            dlg = tk.Toplevel(win, bg=RAISED)
+            dlg.title("Press a key")
+            dlg.resizable(False, False)
+            dlg.transient(win)
+            title = f"{action}  ·  {names[action]}" if action in names else ACTION_NAMES[action]
+            ttk.Label(dlg, text=f"Press the new key for\n{title}", style="TLabel", background=RAISED,
+                      justify="center", padding=P(18)).pack()
+            msg = ttk.Label(dlg, text="Esc to cancel", style="Dim.TLabel", background=RAISED, padding=(0, 0, 0, P(12)))
+            msg.pack()
+
+            def key(e):
+                vk = e.keycode
+                if vk == 0x1B:
+                    dlg.destroy()
+                    return "break"
+                if vk in (0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C):
+                    return "break"           # wait for the key that goes with the modifiers
+                get = ctypes.windll.user32.GetAsyncKeyState
+                new = bind(vk, *[m for m, v in MOD_VKS.items() if get(v) & 0x8000])
+                for other, binds in s["keys"].items():          # one key does one thing
+                    if other != action and new in binds:
+                        binds.remove(new)
+                s["keys"][action] = (s["keys"][action] + [new]) if add and new not in s["keys"][action] else [new]
+                save()
+                redraw()
+                dlg.destroy()
+                return "break"
+
+            dlg.bind("<KeyPress>", key)
+            dlg.bind("<Alt-KeyPress>", key)
+            dlg.focus_force()
+            dlg.grab_set()
+
+        def clear(action):
+            s["keys"][action] = []
+            save()
+            redraw()
+
+        for i, action in enumerate(ACTIONS):
+            if action in s["slots"]:
+                c = chip(grid, 18)
+                slot = s["slots"][action]
+                paint_chip(c, slot["color"], slot["bg"], slot["random"])
+                c.grid(row=i, column=0, padx=(0, P(6)), pady=P(2))
+                what = f"{action}  {names[action]}"
+            else:
+                what = ACTION_NAMES[action]
+            ttk.Label(grid, text=what, width=26 if action in s["slots"] else 30).grid(
+                row=i, column=1 if action in s["slots"] else 0, columnspan=1 if action in s["slots"] else 2, sticky="w")
+            shown[action] = ttk.Label(grid, width=22, font=BOLD)
+            shown[action].grid(row=i, column=2, sticky="w", padx=P(8))
+            for j, (label, cmd) in enumerate((("Change", lambda a=action: capture(a, False)),
+                                              ("Add", lambda a=action: capture(a, True)),
+                                              ("Clear", lambda a=action: clear(a)))):
+                ttk.Button(grid, text=label, command=cmd).grid(row=i, column=3 + j, padx=(0, P(4)), pady=P(2))
+        ttk.Label(box, text=f"Pressing the {WINDOW_SLOT} slot's key twice quickly also opens this window.",
+                  style="Dim.TLabel").pack(anchor="w", pady=(P(8), 0))
+
+        def reset():
+            if messagebox.askyesno("Keybinds", "Put every keybind back to the defaults (F13-F22, F23)?", parent=win):
+                s["keys"] = copy.deepcopy(DEFAULT_KEYS)
+                save()
+                redraw()
+
+        ttk.Button(box, text="Reset to defaults", command=reset).pack(anchor="w", pady=(P(8), 0))
+        redraw()
+
+    ttk.Button(foot, text="Keybinds...", command=open_keybinds).pack(side="right")
 
     def refresh_mode():
         m = s["mode"]
@@ -1170,7 +1324,7 @@ def main():
             master_slider.set(s["master"])
             save()
         while not engine.actions.empty():
-            use_slot(SLOT_VKS[engine.actions.get()])
+            use_slot(engine.actions.get())
         while not tray_actions.empty():
             choice = tray_actions.get()
             if choice == "quit":

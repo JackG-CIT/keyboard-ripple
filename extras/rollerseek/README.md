@@ -1,8 +1,8 @@
-# RollerSeek
+﻿# RollerSeek
 
 Hold Left Ctrl and turn the keyboard's volume roller to seek Spotify by 5 seconds per notch.
 Hold Left Shift and turn it to change only Spotify's volume (2% per notch, separate for each output).
-Hold both to change Razer Ripple's lighting brightness (5% per notch), if Ripple is running;
+Hold both to change Ripple's lighting brightness (5% per notch), if Ripple is running;
 press the roller instead to toggle Ripple's "Hide typing".
 A popup shows the new Spotify level; hover over or click the tray icon to check it at any time.
 Otherwise, the roller changes volume as usual.

@@ -1,0 +1,95 @@
+# Extras
+
+Optional add-ons I set up for my own keyboard: music lighting, Spotify controls on the volume roller,
+and a screenshot key. You don't need any of them for the main lighting in the [README](README.md).
+
+1. [Equalizer](#equalizer) (in Ripple)
+2. [Archived music modes](#archived-music-modes) (in Ripple)
+3. [Screenshot key](#screenshot-key) (in Ripple)
+4. [RollerSeek: Spotify controls on the volume roller](#rollerseek-spotify-controls-on-the-volume-roller) (separate app)
+
+---
+
+## Equalizer
+Music bars across the keyboard: 17 columns, **bass on the left and treble on the right**, rising from
+the bottom row in the slot's color, with a peak dot that falls back down.
+
+**Drop mode** (on by default) dims the keyboard during quiet parts of a song. When the music comes back
+in loud after a quieter stretch, the whole keyboard flashes and the bars stay at full brightness for a
+few seconds. Pausing and resuming doesn't count as a drop.
+
+**To use it:** pick a slot in Ripple, then click **Equalizer** at the top right of the editor. That
+slot's keybind now turns the equalizer on, and the other slots stay normal. Settings are in the
+**Equalizer** tab:
+- **Sensitivity:** raise it if the bars are too short.
+- **Drop mode:** turn off for steady bars with no dimming or flashes.
+
+Good to know:
+- It listens to **everything your PC plays**, including games, Discord and videos, not just music.
+  Nothing is recorded or saved.
+- Typing still sends waves on top, if that slot has waves on.
+- Songs with heavy bass light up the left side more, and bright songs the right side.
+
+## Archived music modes
+Older, experimental modes, under **Archived music modes…** at the bottom of the window:
+
+| Mode | What it does |
+|---|---|
+| F-row piano + ripple | The F-row lights up as one octave of a piano (F1 = C … F12 = B), following the melody |
+| Audio reactive | The whole keyboard glows with loudness, in three colors |
+| Glowing piano | Low notes on the left, high notes on the right, with chords |
+
+Pick one in that window. Clicking or pressing any slot goes back to normal.
+
+## Screenshot key
+**Copy the screen to the clipboard** copies the monitor you're on, ready to paste. Its default key is
+**F23**, so remap a spare key (I use **PgUp**) to F23 in Synapse, or set any key in **Keybinds…**.
+PgUp flashes white when it works, red if it fails.
+
+---
+
+## RollerSeek: Spotify controls on the volume roller
+A separate little app for keyboards with a **volume roller**. The roller works as normal, and holding a
+modifier gives it extra jobs:
+
+| Hold | Turn the roller | Press the roller |
+|---|---|---|
+| nothing | System volume | Mute |
+| **Left Ctrl** | Skip 5 seconds back or forward in Spotify | Mute |
+| **Left Shift** | Spotify's own volume, with a small popup | Mute |
+| **Left Ctrl + Left Shift** | Ripple's overall brightness | Ripple's Hide typing on/off |
+
+### Setup
+Nothing to install: it builds with the C# compiler that comes with Windows. In PowerShell, from this repo's folder:
+```
+cd extras/rollerseek
+powershell -ExecutionPolicy Bypass -File install.ps1
+& "$env:LOCALAPPDATA\Programs\RollerSeek\RollerSeek.exe"
+```
+It installs to `%LOCALAPPDATA%\Programs\RollerSeek` and starts with Windows. To remove it:
+```
+powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
+```
+
+### Changing its controls
+Right-click its tray icon > **Settings**:
+- **Seek key** and **Seconds per notch:** the skip modifier and how far each notch skips.
+- **Spotify volume key**, **Volume % per notch**, and **Show Spotify volume popup**.
+- **Start with Windows**.
+
+Choose from Left/Right Ctrl, Shift or Alt. Holding both chosen keys controls Ripple. **Enabled** in the
+tray menu turns it off completely.
+
+To check Spotify's level, hover over or click its tray icon.
+
+### Things to know
+- **Spotify's own volume** means its level in the Windows volume mixer, not the slider inside Spotify.
+  Keep that slider at 100%. Levels are remembered per speaker or headset.
+- **Games with anti-cheat (Valorant/Vanguard and others):** RollerSeek uses a standard Windows keyboard
+  hook. It doesn't touch games or send fake key presses, but it's unsigned, and no anti-cheat vendor has
+  approved it. Use it at your own risk, or turn off **Enabled** before playing.
+- **Antivirus** may flag a new unsigned program that watches the keyboard. It only acts on the volume
+  keys; read the source in `extras/rollerseek/src` if you're unsure.
+- **Admin windows:** while an app running as administrator is in front, the roller only changes volume.
+
+More technical details: [extras/rollerseek/README.md](extras/rollerseek/README.md).

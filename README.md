@@ -1,97 +1,196 @@
 # keyboard-ripple
 
-Two small Windows apps for a Razer keyboard. They were made for the **BlackWidow V4 Low-profile TKL**,
-and other Razer keyboards with per-key lighting should mostly work too.
+**Ripple** is a lighting app for Razer keyboards: every key you press sends a wave of light across the
+keyboard, and you get 10 color slots you can switch between with a key press.
 
-**Not made by or affiliated with Razer.** It uses Razer's public Chroma SDK, which Synapse already runs.
+Made for the BlackWidow V4 Low-profile TKL. Other Razer keyboards with per-key lighting should work too.
+**Not made by or affiliated with Razer**; it uses Razer's public Chroma SDK, which Synapse already runs.
 
-| App | What it does | Needs |
-|---|---|---|
-| [`ripple/`](ripple) | Lighting: waves out from every key you press, keys that stay lit, 10 color slots on F1–F10, a music equalizer with drop flashes | Razer Synapse with Chroma, Python 3 |
-| [`rollerseek/`](rollerseek) | The volume roller does more: skip in Spotify, change only Spotify's volume, change Ripple's brightness, hide typing | A keyboard with a volume roller, Windows 10/11 |
+![Ripple's window](docs/window.png)
 
-You can use either one on its own.
+Looking for the music equalizer or the Spotify volume-roller controls? They're optional and live in
+**[EXTRAS.md](EXTRAS.md)**.
 
 ---
 
-## Ripple (lighting)
+## Contents
+1. [What it does](#what-it-does)
+2. [Setup](#setup)
+3. [Using Ripple](#using-ripple)
+4. [Keybinds](#keybinds)
+5. [Troubleshooting](#troubleshooting)
 
-### Features
-- **Waves:** each key press sends a ripple across the keyboard. Speed, reach, thickness and brightness are adjustable.
-- **Keys stay lit:** pressed keys glow for a while, with a limit on how many glow at once.
-- **10 slots on F1–F10:** red, orange, yellow, green, blue, indigo, violet, random, and two custom. Each key has its own colors and settings, and you can swap them around.
-- **Equalizer:** 17 music bars, bass on the left. Drop mode dims quiet parts and flashes the keyboard when the music drops. It reacts to all sound on the PC.
-- **Hide typing:** turns off everything that reacts to keys, so nobody can read a password off your keyboard.
-- **Overall brightness** for all keys, with a 1–0 scale shown on the number row.
+---
 
-### Setup
-1. In **Razer Synapse**, open the Chroma section and make sure **Chroma Apps** (Connect) is turned on.
-2. Install Python 3.10 or newer from [python.org](https://www.python.org/downloads/), then run:
+## What it does
+- **Waves:** each key press sends a ripple across the keyboard, brightest where you pressed.
+- **Keys stay lit:** pressed keys glow for a while after, with a limit on how many glow at once.
+- **10 slots:** red, orange, yellow, green, blue, indigo, violet, random, and two custom. Each one keeps
+  its own colors and wave settings, and you switch between them with a keybind.
+- **Hide typing:** one click turns off everything that reacts to your keys, so nobody can read a
+  password off your keyboard.
+- **Overall brightness** for everything at once.
+
+---
+
+## Setup
+About 5 minutes.
+
+### 1. Razer Synapse
+1. Install [Razer Synapse](https://www.razer.com/synapse-4) if you don't have it, and make sure it
+   sees your keyboard.
+2. In Synapse, open the **Chroma** section and turn on **Chroma Apps** (sometimes called *Connect*).
+   Ripple can't control the lights without it.
+
+### 2. Python
+1. Install **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/).
+   On the first install screen, **tick "Add python.exe to PATH"**.
+2. Download this repo: the green **Code** button > **Download ZIP**, then unzip it somewhere you'll keep it,
+   such as `Documents\keyboard-ripple`.
+3. Open PowerShell in that folder (in File Explorer, click the address bar, type `powershell`, press Enter) and run:
    ```
    pip install -r ripple/requirements.txt
    ```
-3. Double-click `ripple/ripple.pyw`. A window and a tray icon appear.
 
-### The F-key slots (optional)
-Ripple listens for **F13–F22** so your normal F1–F10 keep working. In Synapse, on your keyboard's
-**Standard** layer, set each key to **Keyboard Function > Function**:
+### 3. First run
+Double-click **`ripple/ripple.pyw`**. Ripple's window opens, a tray icon appears near the clock, and
+your keys should start making waves. If not, see [Troubleshooting](#troubleshooting).
 
-| Key | Send | Key | Send |
+### 4. Start with Windows (optional)
+In the same PowerShell window:
+```
+powershell -ExecutionPolicy Bypass -File ripple/start-with-windows.ps1
+```
+Ripple will then start hidden in the tray when you sign in. Add `-Remove` to the end to undo it.
+
+---
+
+## Using Ripple
+
+### The window
+| Part | What it's for |
+|---|---|
+| **Top bar** | Status, **Overall brightness** (all slots), and **Hide typing** |
+| **Keys** (left) | Your 10 slots. Click one to use it and edit it. **EQ** means it's set to the equalizer. |
+| **Editor** (right) | Settings for the selected slot only, in four tabs |
+| **Bottom** | **Keybinds…**, **Archived music modes…**, and **Give lights to Chroma Studio** |
+
+Closing the window hides it in the tray. To open it again, double-click the tray icon, or press the
+**F7** slot's keybind twice quickly. To quit, right-click the tray icon > **Quit**.
+
+### Editing a slot
+Pick a slot on the left, then use the tabs. Every change applies at once and is saved automatically.
+
+**Look**
+- **Wave color:** click a color dot, **Custom color…**, or the big circle at the top. **Random color on
+  every press** gives each key press its own color.
+- **Background:** the color of keys you're not pressing. **Match wave color** picks a dim version of the wave color.
+- **Background brightness:** lower makes the waves stand out more.
+- **Wave strength:** how bright waves stay as they travel.
+- **Wave boost:** makes the front of each wave whiter, which helps dark colors like blue.
+
+**Waves**
+- **Send waves:** turn off to have only the pressed key light up.
+- **Mouse clicks send a wave too:** a wave comes from the side of the keyboard when you click.
+- **Speed:** how fast waves travel. Slower waves are easier to see.
+- **Reach:** how far they go before fading out.
+- **Thickness:** how wide the wave front is.
+
+**Lit keys**
+- **Stay lit for:** how long a pressed key keeps glowing.
+- **Most keys lit at once:** older keys fade out when newer ones go past this. 0 turns it off.
+
+**Equalizer:** optional music bars. See [EXTRAS.md](EXTRAS.md#equalizer).
+
+### Organizing slots
+- **Move to [F#] > Swap** trades every setting between the current slot and another one. Use it to put
+  your favorite look on an easier key.
+- **Copy options to all** copies this slot's wave, lit-key and brightness settings to every slot.
+  Each slot keeps its own colors.
+- **Reset key** puts this slot back to its defaults.
+
+### Hide typing
+Tick **Hide typing** in the top bar, or use **Hide typing on/off** in the tray menu. Everything that
+reacts to keys stops, and **Esc** glows white so you know it's on. Untick it when you're done. It always
+starts off when Ripple starts.
+
+### Chroma Studio
+**Give lights to Chroma Studio** hands the keyboard back to your normal Synapse lighting until you
+click **Take the lights back** or switch slots.
+
+---
+
+## Keybinds
+Click **Keybinds…** at the bottom of the window.
+
+![Keybinds window](docs/keybinds.png)
+
+| Button | Does |
+|---|---|
+| **Change** | Click it, then press the key or combo you want, like `Ctrl+Alt+1`. Esc cancels. |
+| **Add** | Adds another key for the same action, keeping the existing one. |
+| **Clear** | Removes all keys from that action. |
+| **Reset to defaults** | Puts every keybind back. |
+
+- **One key, one action:** if you bind a key that's already used, it moves to the new action.
+- **Modifiers must match exactly:** `Ctrl+1` won't fire while Shift is also held, and plain `1` won't fire it.
+- **Avoid typing keys:** a bound key does its action instead of a wave, so pick keys you don't type
+  with, or add Ctrl/Alt.
+- **Opening the window:** pressing the **F7** slot's key twice quickly opens it, or give **Open this
+  window** its own key.
+
+### Easy option: Ctrl+Alt + number
+If you don't want to touch Synapse, bind each slot to **Ctrl+Alt+1** through **Ctrl+Alt+0**. It works
+on any keyboard, including ones without F-keys.
+
+### Using your F1–F10 keys
+The defaults expect **F13–F22**. Most keyboards don't have those keys, which is the point: you remap
+your F-keys in Synapse to send them, and Fn + F-key still gives you normal F1–F10.
+
+In Synapse, open your keyboard > **Customize**, select the **Standard** layer, then for each key:
+click it > **Keyboard Function** > **Function** > pick the key below > **Save**.
+
+| Your key | Send | Your key | Send |
 |---|---|---|---|
 | F1 | F13 | F6 | F18 |
-| F2 | F14 | F7 | F19 (twice opens the window) |
-| F3 | F24 (or F15) | F8 | F20 |
+| F2 | F14 | F7 | F19 |
+| F3 | F15 | F8 | F20 |
 | F4 | F16 | F9 | F21 |
 | F5 | F17 | F10 | F22 |
 
-Fn + F1–F10 still sends the normal F-keys.
+On some laptops (Acer, for example), **F15 toggles the laptop's microphone**. If F3 does that, have it
+send **F24** instead. Ripple already listens for both.
 
-- **Why F3 sends F24:** some laptops (Acer, for one) treat F15 as their mic-mute key. If yours doesn't, F15 works too.
-- **Without remapping:** you can still click a key in Ripple's window to use it.
-- **PgUp:** mapping it to F23 copies the current screen to the clipboard.
-
-### Start with Windows
-In PowerShell, from the `ripple` folder:
-```powershell
-$s = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Ripple.lnk")
-$s.TargetPath = (Get-Command pythonw).Source; $s.Arguments = "`"$PWD\ripple.pyw`" --minimized"; $s.Save()
-```
-
-### Tips
-- **F7 twice** opens the window. Closing it hides it in the tray; use **Quit** from the tray icon to stop it.
-- To restart Ripple, run `pythonw ripple.pyw --quit`, then start it again. Don't end it in Task Manager: Razer's service can stop sending lights to the keyboard if Ripple is killed. If that happens (mouse lights still react, keyboard frozen), unplug and replug the keyboard or its dongle.
-- Settings are saved in `ripple/settings.json`.
+You can mix: remap some keys in Synapse and set others in the Keybinds window.
 
 ---
 
-## RollerSeek (volume roller)
+## Troubleshooting
 
-| Roller | Does |
-|---|---|
-| Turn | System volume, as normal |
-| **Left Ctrl** + turn | Skip 5 seconds back or forward in Spotify |
-| **Left Shift** + turn | Spotify's own volume (shows a small popup) |
-| **Left Ctrl + Left Shift** + turn | Ripple's overall brightness |
-| **Left Ctrl + Left Shift** + press | Ripple's Hide typing on/off |
+**No lights change at all**
+- Is Synapse running, with **Chroma Apps** turned on?
+- Does the footer say **Ripple has the lights**? If it says Chroma Studio, click **Take the lights back**.
+- Other Chroma apps or games can take over the lights. Close them and switch slots.
 
-The modifier keys and step sizes can be changed in its tray icon's Settings.
-
-### Setup
-Nothing to install. It builds with the C# compiler that comes with Windows. In PowerShell:
-```powershell
-cd rollerseek
-powershell -ExecutionPolicy Bypass -File install.ps1
-& "$env:LOCALAPPDATA\Programs\RollerSeek\RollerSeek.exe"
+**Keyboard lights frozen, but the mouse still reacts**
+Razer's service stopped sending lights to the keyboard. Unplug the keyboard (or its wireless dongle),
+wait 10 seconds, and plug it back in. This mostly happens when Ripple is killed instead of quit, so to
+restart Ripple, run this from the `ripple` folder and then start it again:
 ```
-It installs to `%LOCALAPPDATA%\Programs\RollerSeek` and starts with Windows. Remove it with
-`install.ps1 -Uninstall`. Details are in [`rollerseek/README.md`](rollerseek/README.md).
+pythonw ripple.pyw --quit
+```
 
-### Things to know
-- **Games with anti-cheat (Valorant/Vanguard and others):** RollerSeek uses a standard Windows keyboard hook. It doesn't touch the game or send fake key presses, but it's an unsigned program, and no anti-cheat vendor has approved it. Use it at your own risk, or untick **Enabled** in its tray menu before playing.
-- **Antivirus:** some may flag a new, unsigned program that watches the keyboard. It only acts on the volume keys; check the source if you're unsure.
-- **Windows running as admin:** while an administrator window is in front, Windows hides keys from normal programs, so the roller just changes volume.
+**My keybinds don't do anything**
+- Check them in **Keybinds…**. If you remapped in Synapse, make sure you saved on the profile you're using.
+- While an app running as administrator is in front, Windows hides your keys from normal apps.
+
+**The window won't show**
+It's in the tray (the **^** near the clock). Double-click the Ripple icon, or run `ripple.pyw` again,
+which shows the window that's already running.
+
+**Settings**
+They're saved in `ripple/settings.json`. Delete it to start fresh.
 
 ---
 
-## No warranty
-Personal project, shared as is. I've tested it only on my own PC.
+Personal project, shared as is, with no warranty. I've only tested it on my own PC.
