@@ -39,16 +39,27 @@ CHORD_SWAP = 0.35                      # seconds the old chord takes to fade aft
 TILT_DB = 2.0                          # per octave; music has more bass, this evens the bars out
 SONG_FADE = 0.4                        # dB per second the song's usual loud level forgets
 CALM_DIM = 0.45                        # brightness during quiet sections
-STYLES = ("v1", "v2", "v3")
+STYLES = ("v1", "v2", "v3", "v4")
 # quiet: this far below the usual level = a quiet part
 # rise: a jump this big, back within `near` of the usual level, after a quiet part = a drop
 # gap: seconds between drops; heard: seconds of sound needed first; glow: seconds of full brightness after
 DROP = {"v1": dict(quiet=6.0, rise=7.0, near=3.0, gap=4.0, heard=3.0, glow=3.0),
         "v2": dict(quiet=4.0, rise=5.0, near=4.0, gap=2.5, heard=2.0, glow=4.0)}
-DROP["v3"] = DROP["v2"]
+DROP["v3"] = DROP["v4"] = DROP["v2"]
 # v2 and v3 share the hit/drop engine. stand/peak: extra dB a hit needs; beat: beat pattern brightness.
 PROFILE = {"v2": dict(stand=0.0, peak=0.0, beat=1.0),
-           "v3": dict(stand=4.0, peak=3.0, beat=0.0)}
+           "v3": dict(stand=4.0, peak=3.0, beat=0.0),
+           "v4": dict(stand=0.0, peak=0.0, beat=0.0)}        # v4: v3's notes with v2's flash timing
+NOTE_STYLES = ("v3", "v4")                                  # styles that draw notes instead of bars
+# v4 consistency: at each attack, a fingerprint of the moment (which note names sounded over the last
+# FP_TIME seconds, in FP_SLICES steps). If it closely matches a moment heard earlier in the song, v4 makes
+# the same flash decision as then (flash the same, or stay dark); only new moments are decided fresh.
+FP_TIME = 0.3
+FP_SLICES = 3
+FP_SIM = 0.90                          # how alike two moments must be to count as the same
+ONSET_DB = 3.0                         # an attack this sharp is a moment worth deciding
+ONSET_GAP = 0.12                       # seconds between moments
+MEM_MAX = 600                          # moments remembered per song
 # v3 notes: audio.Analyzer finds the notes C2..B6. 17 of them are shown, one per column: a window around
 # where the melody has been over the last few seconds (it moves when that shifts by WINDOW_MOVE
 # semitones). A note outside the window is drawn an octave in, so it stays on screen with its name.
@@ -227,6 +238,11 @@ class Equalizer:
         self.main = -1                         # the main note (index into the notes), -1 = none
         self.main_t = -99.0                    # when it became the main note
         self.pick_buf = collections.deque()  # look-ahead frames for _path_pick
+        self.chroma = collections.deque()      # (time, note-name profile) over FP_TIME, for v4 fingerprints
+        self.mem_fp, self.mem_amt, self.mem_t = [], [], []    # v4: remembered moments and their flash
+        self.onset_t = -99.0
+        self.forced_amt = None
+        self.ev_matched, self.ev_amt = False, 0.0  # the current attack's decision
         self.low = 24                          # the leftmost note shown (24 = C4)
         self.recent_main = collections.deque()  # (time, main note) over WINDOW_SPAN
         self.mood = 0.5                        # 0 = calm, 1 = energetic (v3 auto mood)
@@ -262,7 +278,7 @@ class Equalizer:
         self.steady = DEFAULT_STEADY if steady is None else steady
         if rate != self.rate:
             self.rate, self.edges = rate, self._bands(rate)
-        if self.style == "v3":
+        if self.style in NOTE_STYLES:
             self._notes(np.asarray(x, float), rate, dt)
         x = np.asarray(x[-FFT:], float)
         if len(x) < FFT:
@@ -346,6 +362,7 @@ class Equalizer:
             if self.silent_for >= SONG_GAP:    # gap between songs: the next one sets its own loud level
                 self.hist_t.clear()
                 self.hist_v.clear()
+                self.mem_fp, self.mem_amt, self.mem_t = [], [], []    # and its own moments to remember
         else:
             self.silent_for = 0.0
             self.heard += dt
@@ -374,6 +391,22 @@ class Equalizer:
             # one drop per quiet part: the quiet stretch has to come after the last drop
             dropped = (hit and loud - ctx_mid >= DROP_QUIET and now >= loud + DROP_NEAR
                        and self.t - self.drop_t > max(p["gap"], CONTEXT))
+            self.forced_amt = None
+            new_event = attack >= ONSET_DB and self.t - self.onset_t >= ONSET_GAP
+            if self.style == "v4" and self.heard > p["heard"] and (hit or new_event):
+                # one attack = one event: the memory decides once, when it starts, and that decision also
+                # covers v2's rule firing a frame or two later as the attack peaks
+                fp = self._fingerprint()
+                if fp is not None:
+                    if new_event:
+                        self.onset_t = self.t
+                    amt = 0.0
+                    if hit:
+                        amt = 1.0 if dropped else float(np.clip(
+                            0.35 + max(0.0, stand - need) / 10 + (now - loud + HIT_NEAR) / 8, 0.3, 0.9))
+                    amt = self._recall(fp, amt, dropped, same_event=not new_event)
+                    hit = amt > 0 and self.t - self.hit_t > HIT_GAP
+                    self.forced_amt = amt if hit else None
             calm = float(np.clip((loud - self.fast - 4.0) / 8.0, 0, 1))      # 1 = well into a quiet part
             # build-up: a quiet part climbing back towards the loud level
             floor = float(np.percentile(ctx, 10)) if len(ctx) > 0.5 / dt else loud
@@ -384,8 +417,8 @@ class Equalizer:
             self.buildup *= math.exp(-dt / 0.4)
         if hit:
             self.hit_t = self.t
-            self.hit_amt = 1.0 if dropped else float(np.clip(
-                0.35 + max(0.0, stand - need) / 10 + (now - loud + HIT_NEAR) / 8, 0.3, 0.9))
+            self.hit_amt = self.forced_amt if self.forced_amt is not None else (1.0 if dropped else float(np.clip(
+                0.35 + max(0.0, stand - need) / 10 + (now - loud + HIT_NEAR) / 8, 0.3, 0.9)))
             self.flash = max(self.flash, self.hit_amt)
         if dropped:
             self.drop_t = self.t
@@ -455,6 +488,11 @@ class Equalizer:
         fade = NOTE_FADE * (CALM_FADE + (1 - CALM_FADE) * self.mood) if self.auto else NOTE_FADE
         self.note_lvl = np.maximum(found, self.note_lvl - dt * fade)
         self.note_on = np.where(self.note_lvl > 0.02, self.note_on + dt, 0.0)
+        if self.an.mag is not None:                           # note names sounding now, for fingerprints
+            c = self.an.mag[:audio.N_NOTES].reshape(-1, 12).sum(axis=0)
+            self.chroma.append((self.t, c / max(float(c.sum()), 1e-9)))
+        while self.chroma and self.t - self.chroma[0][0] > FP_TIME:
+            self.chroma.popleft()
         self.lead_lvl = np.maximum(lead, self.lead_lvl - dt * LEAD_FADE)
         # the main note: a strong note that was just struck (the highest, if several: melodies are
         # usually on top) shows at once; then the melody tracker's note, which takes ~50 ms to be sure
@@ -587,9 +625,50 @@ class Equalizer:
         target = float(np.clip((noisy - MOOD_CALM) / (MOOD_ENERGETIC - MOOD_CALM), 0, 1))
         self.mood += (target - self.mood) * min(1.0, dt / MOOD_TIME)
 
+    def _fingerprint(self):
+        """Which note names sounded over the last FP_TIME s, in FP_SLICES steps, as a unit vector."""
+        if len(self.chroma) < 6:
+            return None
+        t0 = self.t - FP_TIME
+        parts = []
+        for k in range(FP_SLICES):
+            a, b = t0 + k * FP_TIME / FP_SLICES, t0 + (k + 1) * FP_TIME / FP_SLICES
+            cs = [c for t, c in self.chroma if a <= t < b + 1e-9]
+            parts.append(np.mean(cs, axis=0) if cs else np.zeros(12))
+        v = np.concatenate(parts)
+        v = v - v.mean()
+        n = float(np.linalg.norm(v))
+        return v / n if n > 1e-9 else None
+
+    def _recall(self, fp, amt, dropped, same_event=False):
+        """v4: if this moment matches one heard earlier, make the same flash decision as then (a drop
+        always flashes); otherwise remember this one with its decision. Later frames of the same attack
+        keep the decision made when it started (a new moment's entry is updated if it turns into a hit)."""
+        if same_event:
+            if self.ev_matched:
+                return amt if dropped else self.ev_amt
+            if amt > self.ev_amt and self.mem_amt:
+                self.mem_amt[-1] = self.ev_amt = amt
+            return amt
+        if self.mem_fp:
+            sims = np.array(self.mem_fp) @ fp
+            best = int(np.argmax(sims))
+            if sims[best] >= FP_SIM and self.t - self.mem_t[best] > 0.25:
+                self.ev_matched, self.ev_amt = True, self.mem_amt[best]
+                return amt if dropped else self.ev_amt
+        self.ev_matched, self.ev_amt = False, amt
+        self.mem_fp.append(fp)
+        self.mem_amt.append(amt)
+        self.mem_t.append(self.t)
+        if len(self.mem_fp) > MEM_MAX:
+            del self.mem_fp[0], self.mem_amt[0], self.mem_t[0]
+        return amt
+
     def flash_scale(self):
         """How much flashes and shockwaves show: less in calm songs (v3 with auto mood), none in
         melody-only."""
+        if self.style == "v4":                 # v4 is about flashes: melody-only keeps them
+            return self.mood if self.auto else 1.0
         if self.style != "v3":
             return 1.0
         if self.melody_only:
@@ -656,7 +735,7 @@ class Equalizer:
         light = (floor + (1 - floor) * self.energy) if drops else 1.0
         cols = np.arange(N_BANDS) + FIRST_COL
         fade = (0.55 + (0.35 * self.buildup if v2 else 0.0)) * (1 - 0.7 * solid)   # bar tops fade to the highlight
-        notes = self.style == "v3"                          # drawn last, on top of any flash
+        notes = self.style in NOTE_STYLES                   # drawn last, on top of any flash
         for b in range(0 if notes else ROWS):                  # b = rows above the bottom
             row = ROWS - 1 - b
             k = np.clip(self.level - b, 0, 1)

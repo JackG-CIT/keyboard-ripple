@@ -1154,7 +1154,7 @@ def main():
     style_row.pack(anchor="w", pady=(P(6), 0))
     ttk.Label(style_row, text="Drop style").pack(side="left", padx=(0, P(8)))
     style_buttons = {}
-    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats"), ("v3", "v3  Notes")):
+    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats"), ("v3", "v3  Notes"), ("v4", "v4  Notes+flash")):
         b = ttk.Button(style_row, text=text, style="Seg.TButton", command=lambda k=k: change(eq_style=k))
         b.pack(side="left", padx=(0, P(2)))
         style_buttons[k] = b
@@ -1400,7 +1400,9 @@ def main():
             "v2": "Flashes on big hits and drops, with a shockwave; bass notes and kicks light up "
                   "patterns that change every 8 beats.",
             "v3": "The actual notes, one per column, low to high, around the melody. The main note "
-                  "is the one tall column; other notes are short markers."}[s["eq_style"]])
+                  "is the one tall column; other notes are short markers.",
+            "v4": "v3's notes with v2's flashes. When a moment of the song comes back, it flashes "
+                  "the same way as last time."}[s["eq_style"]])
         eq_note.config(text="On for this key." if s["effect"] == "equalizer" else
                        "Off for this key: choose Equalizer at the top right to use it.")
         if swap_var.get() in ("", name):
