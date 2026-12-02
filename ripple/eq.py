@@ -77,6 +77,10 @@ FAM_TIME = 6.0                         # seconds a strike is remembered for (fad
 FAM_FREE = 3.0                         # this many recent strikes before a note starts to sink
 FAM_SINK = 0.25                        # how fast it sinks per extra strike
 FAM_BG = 6.0                           # this many: background; it only gets the tall bar if nothing else can
+FAM_ABOVE = 2.0                        # ...and only if a note that ISN'T repeating was struck above it within
+                                       # this many seconds: an accompaniment repeats under a changing melody;
+                                       # when the repeated notes are the top line (start of Pirates), they're
+                                       # the tune and don't sink
 REF_TIME = 1.0                         # v3: seconds to adapt to a quieter passage (the note finder alone
                                        # takes ~4 s, so quiet notes after a loud part didn't show)
 LEAP = 0.3                             # v3: the main note stays in its voice: a leap of an octave costs
@@ -196,7 +200,9 @@ class Equalizer:
         self.mood = 0.5                        # 0 = calm, 1 = energetic (v3 auto mood)
         self.fam = np.zeros(audio.N_NOTES)     # recent strikes per note (familiarity)
         self.prev_found = np.zeros(audio.N_NOTES)
+        self.strike_lvl = np.zeros(audio.N_NOTES)  # how strong each note was when last struck
         self.sink = np.ones(audio.N_NOTES)     # 1 = normal, smaller = sunk into the background
+        self.background = np.zeros(audio.N_NOTES, bool)
         self.auto = True
 
     def _bands(self, rate):
@@ -399,7 +405,12 @@ class Equalizer:
         self.prev_found = found
         self.struck_t = np.where(struck, self.t, self.struck_t)
         self.fam = self.fam * math.exp(-dt / FAM_TIME) + struck
-        self.sink = 1.0 / (1.0 + FAM_SINK * np.maximum(0.0, self.fam - FAM_FREE))
+        self.strike_lvl = np.where(struck, found, self.strike_lvl)
+        changing = ((self.t - self.struck_t < FAM_ABOVE) & (self.fam < FAM_BG) & (self.strike_lvl >= 0.5))
+        top = int(np.nonzero(changing)[0].max()) if changing.any() else -1
+        repeated = np.where(np.arange(audio.N_NOTES) < top, self.fam, 0.0)  # only under a changing line
+        self.sink = 1.0 / (1.0 + FAM_SINK * np.maximum(0.0, repeated - FAM_FREE))
+        self.background = repeated >= FAM_BG
         self.note_strike = np.where(struck, 1.0, self.note_strike * math.exp(-dt / NOTE_STRIKE))
         fade = NOTE_FADE * (CALM_FADE + (1 - CALM_FADE) * self.mood) if self.auto else NOTE_FADE
         self.note_lvl = np.maximum(found, self.note_lvl - dt * fade)
@@ -419,7 +430,7 @@ class Equalizer:
         if ringing:
             fresh = fresh[np.abs(fresh - old) <= VOICE_RANGE]  # the other hand can't steal a ringing note
         keep = ringing and not len(fresh)
-        for allowed in (() if keep else (self.fam < FAM_BG, np.ones(audio.N_NOTES, bool))):
+        for allowed in (() if keep else (~self.background, np.ones(audio.N_NOTES, bool))):
             f, h = fresh[allowed[fresh]], held[allowed[held]]
             strong = np.nonzero(allowed & (lvl > 0.5))[0]
             strong = strong[strong >= 12]
