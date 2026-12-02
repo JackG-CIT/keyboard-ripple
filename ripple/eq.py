@@ -116,6 +116,8 @@ SIDE_MIN, SIDE_MAX = 0.0, 0.15         # seconds a side note must sound before i
 DEFAULT_STEADY = 0.0
 STEP_DOWN = 2                          # while the main note rings, a new note below it only takes over if it's
                                        # a step away (a descending run) - harmony notes under the melody can't
+V3_LOCAL = True                        # notes judged against their own register (see audio.detect): a soft
+                                       # right-hand melody isn't lost under loud left-hand chords
 V3_Q = 18.0                            # note finder sharpness for v3: a bit shorter listening window than the
                                        # archived modes' 24, so fast notes come through; still tells semitones apart
 # v3 auto mood: drums and cymbals are noise in the 2.5-5 kHz band; piano and voices are clean tones there.
@@ -565,7 +567,7 @@ class Equalizer:
         if not silent:
             self._mood(x, rate, dt)
         self.an.note_ref *= math.exp(-dt / REF_TIME)          # follow quiet passages quickly
-        found = self.an.detect(x, dt, 1.0, silent)
+        found = self.an.detect(x, dt, 1.0, silent, local=V3_LOCAL)
         self.note_seen = np.where(found > 0, self.note_seen + dt, 0.0)
         found = np.where((self.note_seen >= NOTE_CONFIRM - 1e-6) | (found >= NOTE_STRONG), found, 0.0)
         lead = np.zeros(12) if silent else self.an.lead(dt, 1)        # the one main melody note
