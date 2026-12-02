@@ -112,6 +112,9 @@ Pick a slot on the left. Its settings fill the rest of the window in three colum
   Each slot keeps its own colors.
 - **Reset key** puts this slot back to its defaults.
 
+### Saved setups
+Under the key tools: **Save this key as…** stores everything about the selected key (colors, effect, every option) under a name. Pick one from the list and **Load into this key** to put it on whichever key you have selected. Keep as many as you like and only put them on keys when you want them.
+
 ### Hide typing
 Tick **Hide typing** in the top bar, or use **Hide typing on/off** in the tray menu. Everything that
 reacts to keys stops, and **Esc** glows white so you know it's on. Untick it when you're done. It always

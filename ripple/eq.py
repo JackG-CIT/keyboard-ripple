@@ -39,18 +39,20 @@ CHORD_SWAP = 0.35                      # seconds the old chord takes to fade aft
 TILT_DB = 2.0                          # per octave; music has more bass, this evens the bars out
 SONG_FADE = 0.4                        # dB per second the song's usual loud level forgets
 CALM_DIM = 0.45                        # brightness during quiet sections
-STYLES = ("v1", "v2", "v3", "v4")
+STYLES = ("v1", "v2", "v3", "v4", "v5")
 # quiet: this far below the usual level = a quiet part
 # rise: a jump this big, back within `near` of the usual level, after a quiet part = a drop
 # gap: seconds between drops; heard: seconds of sound needed first; glow: seconds of full brightness after
 DROP = {"v1": dict(quiet=6.0, rise=7.0, near=3.0, gap=4.0, heard=3.0, glow=3.0),
         "v2": dict(quiet=4.0, rise=5.0, near=4.0, gap=2.5, heard=2.0, glow=4.0)}
-DROP["v3"] = DROP["v4"] = DROP["v2"]
+DROP["v3"] = DROP["v4"] = DROP["v5"] = DROP["v2"]
 # v2 and v3 share the hit/drop engine. stand/peak: extra dB a hit needs; beat: beat pattern brightness.
 PROFILE = {"v2": dict(stand=0.0, peak=0.0, beat=1.0),
            "v3": dict(stand=4.0, peak=3.0, beat=0.0),
-           "v4": dict(stand=0.0, peak=0.0, beat=0.0)}        # v4: v3's notes with v2's flash timing
-NOTE_STYLES = ("v3", "v4")                                  # styles that draw notes instead of bars
+           "v4": dict(stand=0.0, peak=0.0, beat=0.0),        # v4: v3's notes with v2's flash timing
+           "v5": dict(stand=0.0, peak=0.0, beat=0.0)}        # v5: v4 + beat-locked pulse, background bars
+NOTE_STYLES = ("v3", "v4", "v5")                            # styles that draw notes instead of bars
+FLASH_STYLES = ("v4", "v5")                                 # v4's flashes: moment memory, drum pulse
 # v4 consistency: at each attack, a fingerprint of the moment (which note names sounded over the last
 # FP_TIME seconds, in FP_SLICES steps). If it closely matches a moment heard earlier in the song, v4 makes
 # the same flash decision as then (flash the same, or stay dark); only new moments are decided fresh.
@@ -71,6 +73,14 @@ PERC_DB = 6.0                          # a high-band jump this big...
 PERC_FLAT = 0.25                       # ...that is this noisy = a snare or hat
 PERC_LOUD = 6.0                        # pulses only on hits within this of the loudest lately (snare, not hats)
 DRUMS_RECENT = 2.0                     # kicks only pulse if a snare/hat was heard within this many seconds
+# v5: the pulse follows the main drum line. The beat (tempo and where beats fall) is worked out from the
+# recent kicks and loud snares; only hits on a beat pulse, at most one per beat, so fills and ghost notes
+# don't. If no hit lands on the beat for GRID_LOST beats, it locks on again.
+GRID_SPAN = 8.0                        # seconds of drum hits the beat is worked out from
+GRID_MIN, GRID_MAX = 0.33, 0.75        # seconds per beat (180 .. 80 beats per minute)
+GRID_TOL = 0.07                        # a hit within this of a beat is on it
+GRID_LOST = 4
+PULSE_MAX = 0.4                        # v5 pulse at 100% on its slider
 DRUM_EXTRA = 4.0                       # while drums play, a big flash must stand out this much more than usual
                                        # (the pulse already marks ordinary drum hits)
 # v4 big flashes are judged against the whole song too, not just the last 30 s: after a long quiet stretch,
@@ -266,6 +276,12 @@ class Equalizer:
         self.perc_peak, self.perc_seen = -200.0, 0.0
         self.pulse = 0.0
         self.song_v = collections.deque()      # (time, loudness) every 0.25 s over SONG_SPAN
+        self.drum_hits = collections.deque()   # v5: recent drum hit times
+        self.beat_len = self.beat_at = None    # v5: seconds per beat, and the time of a beat
+        self.grid_found_t = -99.0
+        self.next_beat = None                  # v5: when the next beat is due
+        self.beat_ok_t = -99.0                 # v5: last time a real hit landed on the beat
+        self.pulse_strength = 0.6
         self.song_loud = None
         self.low = 24                          # the leftmost note shown (24 = C4)
         self.recent_main = collections.deque()  # (time, main note) over WINDOW_SPAN
@@ -293,13 +309,15 @@ class Equalizer:
         self.kick_bins = (a, max(int(np.searchsorted(fb, BEAT_HZ[1])), a + 1))
         return lo, up
 
-    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0, auto=True, melody=False, steady=None):
+    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0, auto=True, melody=False, steady=None,
+             pulse=0.6):
         """x: the latest samples (mono float). Returns True on the frame a drop is detected."""
         self.t += dt
         self.style = style if style in DROP else "v1"
         self.auto = auto
         self.melody_only = melody              # v3: just the main melody note, no side notes or flashes
         self.steady = DEFAULT_STEADY if steady is None else steady
+        self.pulse_strength = pulse                # v5 drum pulse strength 0..1
         if rate != self.rate:
             self.rate, self.edges = rate, self._bands(rate)
         if self.style in NOTE_STYLES:
@@ -389,6 +407,8 @@ class Equalizer:
                 self.mem_fp, self.mem_amt, self.mem_t = [], [], []    # and its own moments to remember
                 self.song_v.clear()
                 self.song_loud = None
+                self.drum_hits.clear()
+                self.beat_len = self.beat_at = self.next_beat = None
         else:
             self.silent_for = 0.0
             self.heard += dt
@@ -425,7 +445,7 @@ class Equalizer:
                        and self.t - self.drop_t > max(p["gap"], CONTEXT))
             self.forced_amt = None
             new_event = attack >= ONSET_DB and self.t - self.onset_t >= ONSET_GAP
-            if self.style == "v4" and self.heard > p["heard"] and (hit or new_event):
+            if self.style in FLASH_STYLES and self.heard > p["heard"] and (hit or new_event):
                 # one attack = one event: the memory decides once, when it starts, and that decision also
                 # covers v2's rule firing a frame or two later as the attack peaks
                 fp = self._fingerprint()
@@ -439,9 +459,9 @@ class Equalizer:
                     amt = self._recall(fp, amt, dropped, same_event=not new_event)
                     hit = amt > 0 and self.t - self.hit_t > HIT_GAP
                     self.forced_amt = amt if hit else None
-            if self.style == "v4" and self.song_loud is not None and now < self.song_loud - BIG_NEAR:
+            if self.style in FLASH_STYLES and self.song_loud is not None and now < self.song_loud - BIG_NEAR:
                 hit = dropped = False                         # louder than lately, but still a chill part
-            if (self.style == "v4" and hit and not dropped and self.t - self.drums_t < DRUMS_RECENT
+            if (self.style in FLASH_STYLES and hit and not dropped and self.t - self.drums_t < DRUMS_RECENT
                     and stand < need + DRUM_EXTRA and now < loud + HIT_PEAK + DRUM_EXTRA):
                 hit = False                                   # an ordinary drum hit: the pulse covers it
             calm = float(np.clip((loud - self.fast - 4.0) / 8.0, 0, 1))      # 1 = well into a quiet part
@@ -491,13 +511,28 @@ class Equalizer:
                 self.beat_n += 1
         while self.beats and self.t - self.beats[0][0] > BEAT_LIFE:
             self.beats.popleft()
-        if self.style == "v4":
+        if self.style in FLASH_STYLES:
             drums_on = self.t - self.drums_t < DRUMS_RECENT       # a real snare/hat lately, not just bass notes
-            drum = self.perc_t == self.t or (self.kick_t == self.t and drums_on)
+            drum = (self.perc_t == self.t or (self.kick_t == self.t and drums_on)) and drums_on
             loud_part = (self.song_loud is not None and self.fast is not None
                          and self.fast >= self.song_loud - SECTION_DB)
-            if drum and drums_on and loud_part and self.t - self.pulse_t >= PULSE_GAP:
-                self.pulse_t, self.pulse = self.t, PULSE_AMT
+            if self.style == "v5":
+                on = drum and self._on_beat(self.t)           # every hit feeds the beat
+                if on:
+                    self.beat_ok_t = self.t
+                    self.next_beat = self.beat_at + self.beat_len
+                # once the beat is known, pulse ON it (like a metronome locked to the drummer), as long as
+                # real hits keep confirming it - steadier than waiting for each hit, and no reaction delay
+                due = (self.beat_len is not None and self.next_beat is not None and self.t >= self.next_beat - dt / 2
+                       and self.t - self.beat_ok_t <= GRID_LOST * self.beat_len)
+                if due:
+                    self.next_beat += self.beat_len
+                drum = on or due
+                amt = PULSE_MAX * self.pulse_strength
+            else:
+                amt = PULSE_AMT
+            if drum and loud_part and amt > 0 and self.t - self.pulse_t >= PULSE_GAP:
+                self.pulse_t, self.pulse = self.t, amt
         self.pulse *= math.exp(-dt / PULSE_DECAY)
         return dropped
 
@@ -683,6 +718,45 @@ class Equalizer:
         target = float(np.clip((noisy - MOOD_CALM) / (MOOD_ENERGETIC - MOOD_CALM), 0, 1))
         self.mood += (target - self.mood) * min(1.0, dt / MOOD_TIME)
 
+    def _on_beat(self, t):
+        """v5: note a drum hit at time t; True if it lands on the beat (and the beat hasn't pulsed yet)."""
+        self.drum_hits.append(t)
+        while t - self.drum_hits[0] > GRID_SPAN:
+            self.drum_hits.popleft()
+        if t - self.grid_found_t >= 0.5 and len(self.drum_hits) >= 6:
+            self.grid_found_t = t
+            self._find_beat()
+        if self.beat_len is None:
+            return False
+        if self.beat_at is None or t - self.beat_at > GRID_LOST * self.beat_len:
+            self.beat_at = t                                  # (re)lock onto this hit
+            return True
+        k = round((t - self.beat_at) / self.beat_len)
+        if k < 1:
+            return False                                      # this beat already pulsed
+        if abs(t - (self.beat_at + k * self.beat_len)) <= GRID_TOL:
+            self.beat_at = t                                  # on the beat: follow it
+            return True
+        return False                                          # a fill, ghost note or off-beat hit
+
+    def _find_beat(self):
+        """The beat that best explains the recent drum hits: the time between beats (counting hits 1-4
+        beats apart, so it doesn't lock onto half or double the tempo) and where the beats fall."""
+        hits = np.array(self.drum_hits)
+        gaps = (hits[None, :] - hits[:, None]).ravel()
+        gaps = gaps[(gaps > 0.2) & (gaps < 4 * GRID_MAX + 0.1)]
+        if len(gaps) < 4:
+            return
+        lens = np.arange(GRID_MIN, GRID_MAX, 0.005)
+        score = sum(np.exp(-((gaps[None, :] - m * lens[:, None]) / 0.02) ** 2).sum(axis=1) / m for m in (1, 2, 3, 4))
+        self.beat_len = float(lens[int(np.argmax(score))])
+        # where beats fall: the hit that the most other hits line up with
+        off = ((hits[None, :] - hits[:, None]) / self.beat_len)
+        fit = (np.abs(off - np.round(off)) * self.beat_len <= GRID_TOL).sum(axis=1)
+        best = hits[fit >= fit.max()].max()                    # the latest of the best-fitting hits
+        if self.beat_at is None or abs(((self.beat_at - best) / self.beat_len) % 1 - 0.5) < 0.5 - GRID_TOL / self.beat_len:
+            self.beat_at = float(best)                        # re-align when the phase has drifted
+
     def _fingerprint(self):
         """Which note names sounded over the last FP_TIME s, in FP_SLICES steps, as a unit vector."""
         if len(self.chroma) < 6:
@@ -725,7 +799,7 @@ class Equalizer:
     def flash_scale(self):
         """How much flashes and shockwaves show: less in calm songs (v3 with auto mood), none in
         melody-only."""
-        if self.style == "v4":                 # v4 is about flashes: melody-only keeps them
+        if self.style in FLASH_STYLES:         # v4/v5 are about flashes: melody-only keeps them
             return self.mood if self.auto else 1.0
         if self.style != "v3":
             return 1.0
@@ -782,7 +856,7 @@ class Equalizer:
         color = color * (1 + (255 / top - 1) * solid)                 # solid: full-strength version of the color
         return color, color + (255 - color) * white
 
-    def frame(self, bg, color, drops=True, white=1.0, solid=0.0):
+    def frame(self, bg, color, drops=True, white=1.0, solid=0.0, bars=0.0, bar_color=None):
         """bg: (ROWS, COLS, 3) background; color: rgb bar color. Returns a new frame.
         white 0..1: how white flashes, bar tops, peaks and beats get (1 = white, 0 = the bar color).
         solid 0..1: stronger bars: fully saturated, hard tops, less dimming in quiet parts."""
@@ -815,8 +889,13 @@ class Equalizer:
                 for t0, kind, n, strength in self.beats:
                     m = np.maximum(m, beat_mask(kind, self.t - t0, n) * strength)
                 out = np.maximum(out, out + (tint - out) * np.clip(m, 0, 1)[..., None])
+        if notes and bars > 0:                                # v5: the frequency bars, dim, under the notes
+            bc = np.asarray(color if bar_color is None else bar_color, float)
+            for b in range(ROWS):
+                k = np.clip(self.level - b, 0, 1)[:, None] * bars
+                out[ROWS - 1 - b, cols] += (bc - out[ROWS - 1 - b, cols]) * k
         if drops and self.pulse > 0.01:
-            out += (hi - out) * self.pulse                    # v4 drum pulse
+            out += (hi - out) * self.pulse                    # v4/v5 drum pulse
         if drops and self.flash > 0.01:
             out += (hi - out) * self.flash * (0.75 if v2 else 0.85) * self.flash_scale()
         if notes:

@@ -39,7 +39,7 @@ Y_SCALE = 1.15
 
 DEFAULTS = {"color": "#00ffff", "bg": "#00003c", "random": False,
             "speed": 22.0, "reach": 4.0, "width": 1.2, "flash": 0.35, "glow_keys": 8,
-            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "eq_melody": False, "eq_steady": 0.0, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
+            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "eq_melody": False, "eq_steady": 0.0, "eq_pulse": 60.0, "eq_bars": 30.0, "eq_bar_own": False, "eq_bar_color": "#3060ff", "presets": {}, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
             "bg_level": 35.0, "strength": 2.0,
             "mode": "ripple", "m_bright": 100.0, "m_sens": 1.0, "m_idle": 5.0, "m_fade": 0.6, "m_boost": 2.5, "lead_count": 2, "lead_fade": 0.25,
             "audio_colors": ["#0040ff", "#00e0ff", "#9b30ff"],
@@ -111,10 +111,10 @@ KEYMAP = build_keymap()
 SLOT_VKS = {0x7C: "F1", 0x7D: "F2", 0x7E: "F3", 0x7F: "F4", 0x80: "F5", 0x81: "F6",
             0x82: "F7", 0x83: "F8", 0x84: "F9", 0x85: "F10"}
 SLOT_KEYS = ("color", "bg", "random", "waves", "mouse_waves", "speed", "reach", "width", "flash", "glow_keys",
-             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto", "eq_melody", "eq_steady")
+             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto", "eq_melody", "eq_steady", "eq_pulse", "eq_bars", "eq_bar_own", "eq_bar_color")
 EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)")]
 LOOK_KEYS = ("bg_level", "strength", "wave_boost")       # shared by all keys before they became per key
-COLOR_KEYS = ("color", "bg")
+COLOR_KEYS = ("color", "bg", "eq_bar_color")
 # Red, orange, yellow, green, blue, indigo, violet, then random and two custom slots.
 SLOT_COLORS = {"F1": "#f5010a", "F2": "#ff8000", "F3": "#ffe000", "F4": "#00ff50", "F5": "#0078ff",
                "F6": "#0d00ff", "F7": "#8a09ff", "F8": "#ffffff", "F9": "#ff0000", "F10": "#ff3ca0"}
@@ -125,7 +125,7 @@ OLD_COLORS = {"F1": "#00ffff", "F2": "#0078ff", "F3": "#9b30ff", "F4": "#ff2020"
               "F6": "#ffffff", "F8": "#ff8000", "F9": "#ff3ca0", "F10": "#ffe000"}
 RANGES = {"speed": (5, 60), "reach": (1, 12), "width": (0.5, 4), "flash": (0.1, 6), "glow_keys": (0, 15),
           "bg_level": (0, 100), "strength": (1, 4), "wave_boost": (0, 100), "eq_sens": (0.3, 3),
-          "eq_white": (0, 100), "eq_solid": (0, 100), "eq_hold": (0, 100), "eq_steady": (0, 100)}
+          "eq_white": (0, 100), "eq_solid": (0, 100), "eq_hold": (0, 100), "eq_steady": (0, 100), "eq_pulse": (0, 100), "eq_bars": (0, 100)}
 SLOT_CELLS = {name: (0, 3 + i) for i, name in enumerate(SLOT_COLORS)}   # where a slot's key sits: F1..F10
 SHOT_CELL = (1, 17)            # PgUp
 WINDOW_SLOT = "F7"             # pressing this slot's key twice also opens the window
@@ -615,13 +615,15 @@ class Engine(threading.Thread):
             if equalizer and self.music.cap.rate:
                 self.eq = self.eq or eq.Equalizer()
                 self.eq.step(self.music.cap.latest(eq.SAMPLES), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"],
-                             s["eq_hold"] / 100, s["eq_auto"], s["eq_melody"], s["eq_steady"] / 100)
+                             s["eq_hold"] / 100, s["eq_auto"], s["eq_melody"], s["eq_steady"] / 100,
+                             s["eq_pulse"] / 100)
                 self.trace.append((t0, self.eq.main, self.eq.style, round(self.eq.mood, 2),
                                    round(self.eq.flash * self.eq.flash_scale(), 2)))
             base = None
             if equalizer and self.eq:
                 base = self.eq.frame(np.broadcast_to(shown_bg(s), (ROWS, COLS, 3)), rgb(s["color"]), s["eq_drops"],
-                                     s["eq_white"] / 100, s["eq_solid"] / 100)
+                                     s["eq_white"] / 100, s["eq_solid"] / 100, s["eq_bars"] / 100,
+                                     rgb(s["eq_bar_color"]) if s["eq_bar_own"] else None)
             frame = render(waves, t0, s, lit, base) if ripple_on else None
             if musical and not equalizer:
                 self.music.step(dt, s)
@@ -743,6 +745,9 @@ def load_settings():
         s["slots"] = {n: default_slot(n) for n in SLOT_COLORS}
     s["layout"] = 2
     s["keys"] = clean_keys(old.get("keys"))
+    presets = old.get("presets")                 # saved setups: name -> a full set of key options
+    s["presets"] = {str(n)[:40]: clean_slot(v, default_slot("F1")) for n, v in presets.items()
+                    if isinstance(v, dict)} if isinstance(presets, dict) else {}
     if s["active"] not in s["slots"]:
         s["active"] = "F1"
     s.update(s["slots"][s["active"]])            # the engine reads the active slot from the top level
@@ -777,7 +782,7 @@ def signal(name):
 
 def main():
     import tkinter as tk
-    from tkinter import colorchooser, messagebox, ttk
+    from tkinter import colorchooser, messagebox, simpledialog, ttk
 
     try:                                      # sharp text on scaled displays instead of a stretched bitmap
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -1154,7 +1159,8 @@ def main():
     style_row.pack(anchor="w", pady=(P(6), 0))
     ttk.Label(style_row, text="Drop style").pack(side="left", padx=(0, P(8)))
     style_buttons = {}
-    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats"), ("v3", "v3  Notes"), ("v4", "v4  Notes+flash")):
+    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats"), ("v3", "v3  Notes"), ("v4", "v4  Notes+flash"),
+                    ("v5", "v5  Beat+bars")):
         b = ttk.Button(style_row, text=text, style="Seg.TButton", command=lambda k=k: change(eq_style=k))
         b.pack(side="left", padx=(0, P(2)))
         style_buttons[k] = b
@@ -1163,6 +1169,20 @@ def main():
     toggle(t_eq, "Auto mood  (v3: calm songs get no flashes, longer notes)", "eq_auto")
     toggle(t_eq, "Melody only  (v3: just the main note, nothing else)", "eq_melody")
     slider(t_eq, "Steadiness  (v3: higher = calmer, lower = catches fast notes)", "eq_steady", 5, "{:g}%")
+    slider(t_eq, "Drum pulse  (v5: on the main beat, 0 = off)", "eq_pulse", 5, "{:g}%")
+    slider(t_eq, "Background bars  (v5: frequency bars under the notes)", "eq_bars", 5, "{:g}%")
+    bar_row = ttk.Frame(t_eq, style="Panel.TFrame")
+    bar_row.pack(anchor="w", pady=(P(2), 0))
+    bar_chip = chip(bar_row, 20, lambda: pick_bar())
+    bar_chip.pack(side="left", padx=(0, P(6)))
+    ttk.Checkbutton(bar_row, text="3rd color for the bars", style="TCheckbutton",
+                    variable=checks.setdefault("eq_bar_own", tk.BooleanVar(value=s["eq_bar_own"])),
+                    command=lambda: change(eq_bar_own=checks["eq_bar_own"].get())).pack(side="left")
+
+    def pick_bar():
+        c = colorchooser.askcolor(s["eq_bar_color"], title="Background bars color", parent=root)[1]
+        if c:
+            change(eq_bar_color=c, eq_bar_own=True)
     slider(t_eq, "Whites  (lower = your color instead)", "eq_white", 5, "{:g}%")
     slider(t_eq, "Bar color strength  (more solid)", "eq_solid", 5, "{:g}%")
     contrast_row = ttk.Frame(t_eq, style="Panel.TFrame")
@@ -1210,6 +1230,45 @@ def main():
     ttk.Combobox(tools, textvariable=swap_var, values=list(SLOT_COLORS), width=4,
                  state="readonly").pack(side="right", padx=P(6))
     ttk.Label(tools, text="Move to", style="TLabel").pack(side="right")
+
+    # Saved setups: keep any number of named key setups and load one into whichever key you like
+    def save_preset():
+        name = simpledialog.askstring("Save setup", f"Name for {s['active']}'s current setup:", parent=root)
+        name = (name or "").strip()[:40]
+        if not name:
+            return
+        if name in s["presets"] and not messagebox.askyesno("Razer Ripple", f"Replace the saved setup \"{name}\"?",
+                                                            parent=root):
+            return
+        s["presets"][name] = {k: s[k] for k in SLOT_KEYS}
+        preset_var.set(name)
+        save()
+        refresh()
+
+    def load_preset():
+        name = preset_var.get()
+        if name in s["presets"]:
+            change(**s["presets"][name])
+
+    def delete_preset():
+        name = preset_var.get()
+        if name in s["presets"] and messagebox.askyesno("Razer Ripple", f"Delete the saved setup \"{name}\"?",
+                                                        parent=root):
+            del s["presets"][name]
+            preset_var.set("")
+            save()
+            refresh()
+
+    presets_row = ttk.Frame(ed, style="Panel.TFrame")
+    presets_row.pack(fill="x", pady=(P(8), 0))
+    ttk.Label(presets_row, text="Saved setups", style="TLabel").pack(side="left")
+    preset_var = tk.StringVar()
+    preset_box = ttk.Combobox(presets_row, textvariable=preset_var, values=sorted(s["presets"]), width=22,
+                              state="readonly")
+    preset_box.pack(side="left", padx=P(6))
+    ttk.Button(presets_row, text="Load into this key", command=load_preset).pack(side="left")
+    ttk.Button(presets_row, text="Delete", command=delete_preset).pack(side="left", padx=P(6))
+    ttk.Button(presets_row, text="Save this key as...", command=save_preset).pack(side="right")
 
     # ---- footer: lighting mode and the archive ---------------------------------
     foot = ttk.Frame(root, style="Bg.TFrame", padding=(P(18), 0, P(18), P(14)))
@@ -1386,6 +1445,8 @@ def main():
         head_label.config(text=f"{name}  ·  {names[name]}")
         paint_chip(big, s["color"], s["bg"], s["random"])
         paint_chip(bg_chip, s["bg"], s["bg"])
+        paint_chip(bar_chip, s["eq_bar_color"], s["eq_bar_color"])
+        preset_box["values"] = sorted(s["presets"])
         for key, var in checks.items():
             var.set(s[key])
         for key, sl in slot_sliders.items():
@@ -1402,7 +1463,9 @@ def main():
             "v3": "The actual notes, one per column, low to high, around the melody. The main note "
                   "is the one tall column; other notes are short markers.",
             "v4": "v3's notes with v2's flashes. When a moment of the song comes back, it flashes "
-                  "the same way as last time."}[s["eq_style"]])
+                  "the same way as last time.",
+            "v5": "v4 plus a pulse locked to the main drum beat, and the frequency bars dimly underneath "
+                  "the notes."}[s["eq_style"]])
         eq_note.config(text="On for this key." if s["effect"] == "equalizer" else
                        "Off for this key: choose Equalizer at the top right to use it.")
         if swap_var.get() in ("", name):
