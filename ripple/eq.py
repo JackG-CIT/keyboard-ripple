@@ -20,15 +20,31 @@ LOW_HZ, HIGH_HZ = 40.0, 5000.0
 RANGE_DB = 30.0                        # how far below a band's recent peak still shows a bar
 FALL = 14.0                            # rows per second a bar drops
 PEAK_FALL = 3.0                        # rows per second a peak dot drops
+# Chord hold (0..1 per slot): bars bloom into a new chord, hold steady, and the old chord fades out
+# quickly when the next one comes in, instead of jittering with every wobble of the sound.
+HOLD_FALL = 0.9                        # at full hold, bars fall this much slower (14 -> 1.4 rows/s)
+HOLD_BLOOM = 0.12                      # seconds a new chord takes to bloom in, at full hold
+CHORD_RISE = 2.0                       # rows of new sound across the bars, above their recent peaks = a new chord
+CHORD_MEMORY = 1.5                     # rows per second those recent peaks fade (wobble stays under them)
+CHORD_GAP = 0.25                       # seconds between chord changes
+CHORD_SWAP = 0.35                      # seconds the old chord takes to fade after a change
 TILT_DB = 2.0                          # per octave; music has more bass, this evens the bars out
 SONG_FADE = 0.4                        # dB per second the song's usual loud level forgets
 CALM_DIM = 0.45                        # brightness during quiet sections
-STYLES = ("v1", "v2")
+STYLES = ("v1", "v2", "v3")
 # quiet: this far below the usual level = a quiet part
 # rise: a jump this big, back within `near` of the usual level, after a quiet part = a drop
 # gap: seconds between drops; heard: seconds of sound needed first; glow: seconds of full brightness after
 DROP = {"v1": dict(quiet=6.0, rise=7.0, near=3.0, gap=4.0, heard=3.0, glow=3.0),
         "v2": dict(quiet=4.0, rise=5.0, near=4.0, gap=2.5, heard=2.0, glow=4.0)}
+DROP["v3"] = DROP["v2"]
+# v2 and v3 share one engine. v3 "Main notes" is the calm version: only the strongest notes show at full
+# height, chords bloom and hold, hits have to stand out more to flash, and beat patterns are soft.
+# stand/peak: extra dB a hit needs; beat: beat pattern brightness; hold: minimum chord hold;
+# focus: how far the notes that aren't the main ones are pushed down.
+PROFILE = {"v2": dict(stand=0.0, peak=0.0, beat=1.0, hold=0.0, focus=0.0),
+           "v3": dict(stand=4.0, peak=3.0, beat=0.35, hold=0.85, focus=1.0)}
+MAIN_ROWS = 2.5                        # v3: a main note is a peak within this many rows of the loudest
 
 # v2 beats: a kick is the bass jumping this far above its recent average
 BEAT_WIN = 512                         # short window so kicks are sharp
@@ -48,7 +64,8 @@ HIT_NEAR = 2.0                         # within this of the loud level
 HIT_STAND = 5.0                        # this far above the last few seconds
 HIT_PEAK = 1.0                         # ...or this far ABOVE the loud level: a new high always counts
 HIT_GAP = 0.4                          # seconds between hits
-HIT_WARMUP = 8.0                       # seconds of a song heard before hits start
+HIT_WARMUP = 4.0                       # seconds of a song heard before hits start
+SONG_GAP = 1.0                         # this much silence = probably a new song: forget the old one's loudness
 DROP_QUIET = 8.0                       # the last few seconds were this far under the loud level = a quiet part
 DROP_NEAR = -1.0                       # a drop has to actually get loud, not just louder
 PATTERNS = ("pulse", "sweep", "halves", "burst", "rise")
@@ -94,6 +111,8 @@ def shock_mask(age):
 class Equalizer:
     def __init__(self):
         self.level = np.zeros(N_BANDS)
+        self.recent_peak = np.zeros(N_BANDS)   # each bar's recent peak, slowly fading, to spot new chords
+        self.chord_t = -99.0
         self.peak = np.zeros(N_BANDS)
         self.ref = -80.0                       # loudest band recently, after the tilt
         self.fast = None                       # loudness over the last fraction of a second
@@ -120,6 +139,7 @@ class Equalizer:
         self.kicks = collections.deque()                                # (time, bass dB) over KICK_JUMP_WIN
         self.hit_t = -99.0
         self.hit_amt = 0.0
+        self.silent_for = 0.0
 
     def _bands(self, rate):
         f = np.fft.rfftfreq(FFT, 1 / rate)
@@ -134,7 +154,7 @@ class Equalizer:
         self.kick_bins = (a, max(int(np.searchsorted(fb, BEAT_HZ[1])), a + 1))
         return lo, up
 
-    def step(self, x, rate, dt, sens=1.0, style="v1"):
+    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0):
         """x: the latest samples (mono float). Returns True on the frame a drop is detected."""
         self.t += dt
         self.style = style if style in DROP else "v1"
@@ -155,11 +175,32 @@ class Equalizer:
         self.ref = max(float(db.max()), self.ref - dt * 2.0)
         span = RANGE_DB / max(0.2, sens)
         target = np.where(silent, 0.0, np.clip((db - (self.ref - span)) / span, 0, 1) * ROWS)
-        self.level = np.maximum(target, self.level - dt * FALL)
+        prof = PROFILE.get(self.style)
+        if prof:
+            hold = max(hold, prof["hold"])
+            if prof["focus"] and target.max() > 0:      # keep the main notes, push the small stuff down
+                t = target
+                peak = np.r_[t[0] >= t[1], (t[1:-1] >= t[:-2]) & (t[1:-1] >= t[2:]), t[-1] >= t[-2]]
+                main = peak & (t >= t.max() - MAIN_ROWS)
+                target = np.where(main, t, t * (1 - 0.75 * prof["focus"]))
+        if hold <= 0:
+            self.level = np.maximum(target, self.level - dt * FALL)
+        else:
+            new = float(np.maximum(0.0, target - self.recent_peak).sum())
+            self.chord_new = new
+            if new >= CHORD_RISE and self.t - self.chord_t > CHORD_GAP:
+                self.chord_t = self.t
+            swapping = self.t - self.chord_t < CHORD_SWAP
+            fall = FALL if swapping else FALL * (1 - HOLD_FALL * hold)     # old chord clears out fast
+            up = target > self.level
+            bloom = min(1.0, dt / (0.01 + HOLD_BLOOM * hold))
+            self.level = np.where(up, self.level + (target - self.level) * bloom,
+                                  np.maximum(target, self.level - dt * fall))
+        self.recent_peak = np.maximum(target, self.recent_peak - dt * CHORD_MEMORY)
         self.peak = np.maximum(self.level, self.peak - dt * PEAK_FALL)
         self.bass = float(np.clip(self.level[:3].mean() / ROWS, 0, 1))
 
-        if self.style == "v2":
+        if prof:
             return self._v2(x, dt, silent)
         self.beats.clear()
         self.buildup = 0.0
@@ -204,7 +245,12 @@ class Equalizer:
             self.short.clear()
             self.kicks.clear()
             self.kick_avg = None
+            self.silent_for += dt
+            if self.silent_for >= SONG_GAP:    # gap between songs: the next one sets its own loud level
+                self.hist_t.clear()
+                self.hist_v.clear()
         else:
+            self.silent_for = 0.0
             self.heard += dt
             self.fast = now if self.fast is None else self.fast + (now - self.fast) * min(1.0, dt / 0.25)
             self.hist_t.append(self.t)
@@ -223,7 +269,9 @@ class Equalizer:
             ctx_mid = float(np.median(ctx)) if len(ctx) > 0.5 / dt else loud
             attack = now - min((v for _t, v in list(self.short)[:-1]), default=now)
             stand = now - ctx_mid
-            big = (now >= loud - HIT_NEAR and stand >= HIT_STAND) or now >= loud + HIT_PEAK
+            prof = PROFILE[self.style]
+            need = HIT_STAND + prof["stand"]
+            big = (now >= loud - HIT_NEAR and stand >= need) or now >= loud + HIT_PEAK + prof["peak"]
             hit = (attack >= HIT_ATTACK and big and self.heard > p["heard"]
                    and self.t - self.hist_t[0] > HIT_WARMUP and self.t - self.hit_t > HIT_GAP)
             # one drop per quiet part: the quiet stretch has to come after the last drop
@@ -240,7 +288,7 @@ class Equalizer:
         if hit:
             self.hit_t = self.t
             self.hit_amt = 1.0 if dropped else float(np.clip(
-                0.35 + max(0.0, stand - HIT_STAND) / 10 + (now - loud + HIT_NEAR) / 8, 0.3, 0.9))
+                0.35 + max(0.0, stand - need) / 10 + (now - loud + HIT_NEAR) / 8, 0.3, 0.9))
             self.flash = max(self.flash, self.hit_amt)
         if dropped:
             self.drop_t = self.t
@@ -269,7 +317,7 @@ class Equalizer:
             if is_beat:
                 if self.beat_n and self.beat_n % PATTERN_BEATS == 0:
                     self.pattern = (self.pattern + 1) % len(PATTERNS)
-                strength = 0.45 + 0.45 * after       # harder right after a drop
+                strength = (0.45 + 0.45 * after) * PROFILE[self.style]["beat"]   # harder right after a drop
                 self.beats.append((self.t, PATTERNS[self.pattern], self.beat_n, strength))
                 self.beat_t = self.t
                 self.beat_n += 1
@@ -279,7 +327,7 @@ class Equalizer:
 
     def beat_light(self):
         """How bright the latest beat still is, 0..1 (v2)."""
-        if self.style != "v2" or not self.beats:
+        if self.style not in PROFILE or not self.beats:
             return 0.0
         t0, _k, _n, strength = self.beats[-1]
         return strength * math.exp(-(self.t - t0) / 0.15)
@@ -299,7 +347,7 @@ class Equalizer:
         solid 0..1: stronger bars: fully saturated, hard tops, less dimming in quiet parts."""
         color, hi = self.colors(color, white, solid)
         out = np.array(bg, float, copy=True)
-        v2 = drops and self.style == "v2"
+        v2 = drops and self.style in PROFILE                 # v2 and v3 effects
         floor = CALM_DIM + (1 - CALM_DIM) * 0.6 * solid               # how dim quiet parts get
         light = (floor + (1 - floor) * self.energy) if drops else 1.0
         cols = np.arange(N_BANDS) + FIRST_COL
@@ -335,6 +383,6 @@ class Equalizer:
         light = (floor + (1 - floor) * self.energy) if drops else 1.0
         c = color * (0.15 + 0.85 * self.bass) * light
         if drops:
-            beat = self.beat_light() * 0.7 if self.style == "v2" else 0.0
+            beat = self.beat_light() * 0.7 if self.style in PROFILE else 0.0
             c = c + (hi - c) * max(self.flash * 0.85, beat)
         return c

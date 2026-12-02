@@ -38,7 +38,7 @@ Y_SCALE = 1.15
 
 DEFAULTS = {"color": "#00ffff", "bg": "#00003c", "random": False,
             "speed": 22.0, "reach": 4.0, "width": 1.2, "flash": 0.35, "glow_keys": 8,
-            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
+            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
             "bg_level": 35.0, "strength": 2.0,
             "mode": "ripple", "m_bright": 100.0, "m_sens": 1.0, "m_idle": 5.0, "m_fade": 0.6, "m_boost": 2.5, "lead_count": 2, "lead_fade": 0.25,
             "audio_colors": ["#0040ff", "#00e0ff", "#9b30ff"],
@@ -110,7 +110,7 @@ KEYMAP = build_keymap()
 SLOT_VKS = {0x7C: "F1", 0x7D: "F2", 0x7E: "F3", 0x7F: "F4", 0x80: "F5", 0x81: "F6",
             0x82: "F7", 0x83: "F8", 0x84: "F9", 0x85: "F10"}
 SLOT_KEYS = ("color", "bg", "random", "waves", "mouse_waves", "speed", "reach", "width", "flash", "glow_keys",
-             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid")
+             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold")
 EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)")]
 LOOK_KEYS = ("bg_level", "strength", "wave_boost")       # shared by all keys before they became per key
 COLOR_KEYS = ("color", "bg")
@@ -124,7 +124,7 @@ OLD_COLORS = {"F1": "#00ffff", "F2": "#0078ff", "F3": "#9b30ff", "F4": "#ff2020"
               "F6": "#ffffff", "F8": "#ff8000", "F9": "#ff3ca0", "F10": "#ffe000"}
 RANGES = {"speed": (5, 60), "reach": (1, 12), "width": (0.5, 4), "flash": (0.1, 6), "glow_keys": (0, 15),
           "bg_level": (0, 100), "strength": (1, 4), "wave_boost": (0, 100), "eq_sens": (0.3, 3),
-          "eq_white": (0, 100), "eq_solid": (0, 100)}
+          "eq_white": (0, 100), "eq_solid": (0, 100), "eq_hold": (0, 100)}
 SLOT_CELLS = {name: (0, 3 + i) for i, name in enumerate(SLOT_COLORS)}   # where a slot's key sits: F1..F10
 SHOT_CELL = (1, 17)            # PgUp
 WINDOW_SLOT = "F7"             # pressing this slot's key twice also opens the window
@@ -581,7 +581,8 @@ class Engine(threading.Thread):
             lit = glow.layer(t0, s)          # also expires keys while another mode is showing
             if equalizer and self.music.cap.rate:
                 self.eq = self.eq or eq.Equalizer()
-                self.eq.step(self.music.cap.latest(eq.FFT), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"])
+                self.eq.step(self.music.cap.latest(eq.FFT), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"],
+                             s["eq_hold"] / 100)
             base = None
             if equalizer and self.eq:
                 base = self.eq.frame(np.broadcast_to(shown_bg(s), (ROWS, COLS, 3)), rgb(s["color"]), s["eq_drops"],
@@ -1108,12 +1109,13 @@ def main():
     eq_note = ttk.Label(t_eq, style="Dim.TLabel", justify="left")
     eq_note.pack(anchor="w")
     slider(t_eq, "Sensitivity  (higher = taller bars)", "eq_sens", 0.1, "{:g}x")
+    slider(t_eq, "Chord hold  (steadier bars)", "eq_hold", 5, "{:g}%")
     toggle(t_eq, "Drop mode  (dim quiet parts, flash on drops)", "eq_drops")
     style_row = ttk.Frame(t_eq, style="Panel.TFrame")
     style_row.pack(anchor="w", pady=(P(6), 0))
     ttk.Label(style_row, text="Drop style").pack(side="left", padx=(0, P(8)))
     style_buttons = {}
-    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats + patterns")):
+    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats"), ("v3", "v3  Main notes")):
         b = ttk.Button(style_row, text=text, style="Seg.TButton", command=lambda k=k: change(eq_style=k))
         b.pack(side="left", padx=(0, P(2)))
         style_buttons[k] = b
@@ -1351,9 +1353,12 @@ def main():
             b.configure(style="SegOn.TButton" if s["effect"] == k else "Seg.TButton")
         for k, b in style_buttons.items():
             b.configure(style="SegOn.TButton" if s["eq_style"] == k else "Seg.TButton")
-        style_note.config(text="Flashes on big hits and drops, with a shockwave; bass notes and kicks light up "
-                               "patterns that change every 8 beats." if s["eq_style"] == "v2" else
-                          "One big white flash when the music drops after a quiet part.")
+        style_note.config(text={
+            "v1": "One big white flash when the music drops after a quiet part.",
+            "v2": "Flashes on big hits and drops, with a shockwave; bass notes and kicks light up "
+                  "patterns that change every 8 beats.",
+            "v3": "Calm: only the main notes show, chords bloom and hold, and only the biggest "
+                  "moments flash. Drops still get the shockwave."}[s["eq_style"]])
         eq_note.config(text="On for this key." if s["effect"] == "equalizer" else
                        "Off for this key: choose Equalizer at the top right to use it.")
         if swap_var.get() in ("", name):
