@@ -60,6 +60,24 @@ FP_SIM = 0.90                          # how alike two moments must be to count 
 ONSET_DB = 3.0                         # an attack this sharp is a moment worth deciding
 ONSET_GAP = 0.12                       # seconds between moments
 MEM_MAX = 600                          # moments remembered per song
+# v4 drum pulse: a faint flash on each drum hit, only while the drums are going in a loud part of the song.
+# Snares and hats are noise bursts in the 2.5-5 kHz band; kicks only count in songs with drums (piano bass
+# notes look like kicks too).
+PULSE_AMT = 0.22                       # how far toward white a pulse goes (a full flash is ~0.75)
+PULSE_DECAY = 0.07                     # seconds a pulse takes to fade
+PULSE_GAP = 0.1                        # seconds between pulses
+PULSE_MOOD = 0.45                      # drums must have been going (auto-mood level) for pulses
+PERC_DB = 6.0                          # a high-band jump this big...
+PERC_FLAT = 0.25                       # ...that is this noisy = a snare or hat
+PERC_LOUD = 6.0                        # pulses only on hits within this of the loudest lately (snare, not hats)
+DRUMS_RECENT = 2.0                     # kicks only pulse if a snare/hat was heard within this many seconds
+DRUM_EXTRA = 4.0                       # while drums play, a big flash must stand out this much more than usual
+                                       # (the pulse already marks ordinary drum hits)
+# v4 big flashes are judged against the whole song too, not just the last 30 s: after a long quiet stretch,
+# getting louder while still chill doesn't count. The song's loud level: its 90th percentile over SONG_SPAN.
+SONG_SPAN = 180.0
+SECTION_DB = 6.0                       # pulses need the music within this of the song's loud level
+BIG_NEAR = 4.0                         # big flashes and drops need an attack within this of it
 # v3 notes: audio.Analyzer finds the notes C2..B6. 17 of them are shown, one per column: a window around
 # where the melody has been over the last few seconds (it moves when that shifts by WINDOW_MOVE
 # semitones). A note outside the window is drawn an octave in, so it stays on screen with its name.
@@ -243,6 +261,12 @@ class Equalizer:
         self.onset_t = -99.0
         self.forced_amt = None
         self.ev_matched, self.ev_amt = False, 0.0  # the current attack's decision
+        self.hi_hist = collections.deque()     # v4 drum pulse: recent high-band loudness
+        self.perc_t = self.kick_t = self.pulse_t = self.drums_t = -99.0
+        self.perc_peak, self.perc_seen = -200.0, 0.0
+        self.pulse = 0.0
+        self.song_v = collections.deque()      # (time, loudness) every 0.25 s over SONG_SPAN
+        self.song_loud = None
         self.low = 24                          # the leftmost note shown (24 = C4)
         self.recent_main = collections.deque()  # (time, main note) over WINDOW_SPAN
         self.mood = 0.5                        # 0 = calm, 1 = energetic (v3 auto mood)
@@ -363,12 +387,20 @@ class Equalizer:
                 self.hist_t.clear()
                 self.hist_v.clear()
                 self.mem_fp, self.mem_amt, self.mem_t = [], [], []    # and its own moments to remember
+                self.song_v.clear()
+                self.song_loud = None
         else:
             self.silent_for = 0.0
             self.heard += dt
             self.fast = now if self.fast is None else self.fast + (now - self.fast) * min(1.0, dt / 0.25)
             self.hist_t.append(self.t)
             self.hist_v.append(now)
+            if self.fast is not None and (not self.song_v or self.t - self.song_v[-1][0] >= 0.25):
+                self.song_v.append((self.t, self.fast))
+                while self.t - self.song_v[0][0] > SONG_SPAN:
+                    self.song_v.popleft()
+                if len(self.song_v) >= 12:
+                    self.song_loud = float(np.percentile([v for _t, v in self.song_v], 90))
             while self.hist_t and self.t - self.hist_t[0] > HISTORY:
                 self.hist_t.popleft()
                 self.hist_v.popleft()
@@ -407,6 +439,11 @@ class Equalizer:
                     amt = self._recall(fp, amt, dropped, same_event=not new_event)
                     hit = amt > 0 and self.t - self.hit_t > HIT_GAP
                     self.forced_amt = amt if hit else None
+            if self.style == "v4" and self.song_loud is not None and now < self.song_loud - BIG_NEAR:
+                hit = dropped = False                         # louder than lately, but still a chill part
+            if (self.style == "v4" and hit and not dropped and self.t - self.drums_t < DRUMS_RECENT
+                    and stand < need + DRUM_EXTRA and now < loud + HIT_PEAK + DRUM_EXTRA):
+                hit = False                                   # an ordinary drum hit: the pulse covers it
             calm = float(np.clip((loud - self.fast - 4.0) / 8.0, 0, 1))      # 1 = well into a quiet part
             # build-up: a quiet part climbing back towards the loud level
             floor = float(np.percentile(ctx, 10)) if len(ctx) > 0.5 / dt else loud
@@ -445,6 +482,7 @@ class Equalizer:
             self.kick_avg += (k - self.kick_avg) * min(1.0, dt / 1.2)
             self.kicks.append((self.t, k))
             if is_beat:
+                self.kick_t = self.t
                 if self.beat_n and self.beat_n % PATTERN_BEATS == 0:
                     self.pattern = (self.pattern + 1) % len(PATTERNS)
                 strength = (0.45 + 0.45 * after) * PROFILE[self.style]["beat"]   # harder right after a drop
@@ -453,6 +491,14 @@ class Equalizer:
                 self.beat_n += 1
         while self.beats and self.t - self.beats[0][0] > BEAT_LIFE:
             self.beats.popleft()
+        if self.style == "v4":
+            drums_on = self.t - self.drums_t < DRUMS_RECENT       # a real snare/hat lately, not just bass notes
+            drum = self.perc_t == self.t or (self.kick_t == self.t and drums_on)
+            loud_part = (self.song_loud is not None and self.fast is not None
+                         and self.fast >= self.song_loud - SECTION_DB)
+            if drum and drums_on and loud_part and self.t - self.pulse_t >= PULSE_GAP:
+                self.pulse_t, self.pulse = self.t, PULSE_AMT
+        self.pulse *= math.exp(-dt / PULSE_DECAY)
         return dropped
 
     def _notes(self, x, rate, dt):
@@ -619,9 +665,21 @@ class Equalizer:
         w = x[-512:] * np.hanning(512)
         sp = np.abs(np.fft.rfft(w)) ** 2 + 1e-12
         hi = sp[int(2500 * 512 / rate):]
+        hi_db = 10 * math.log10(float(hi.sum()))
         if 10 * math.log10(hi.sum() / sp.sum()) < MOOD_GATE_DB:
+            self.hi_hist.clear()
             return                                            # near-silent up there: only hiss, no info
         noisy = float(np.exp(np.mean(np.log(hi))) / np.mean(hi))
+        rise = hi_db - min((v for _t, v in self.hi_hist), default=hi_db)
+        self.perc_peak = max(hi_db, self.perc_peak - 3.0 * (self.t - self.perc_seen))
+        self.perc_seen = self.t
+        if rise >= PERC_DB and noisy >= PERC_FLAT:
+            self.drums_t = self.t                             # some drum (snare or hat) is playing
+            if hi_db >= self.perc_peak - PERC_LOUD:
+                self.perc_t = self.t                          # one of the louder ones: a snare
+        self.hi_hist.append((self.t, hi_db))
+        while self.hi_hist and self.t - self.hi_hist[0][0] > 0.06:
+            self.hi_hist.popleft()
         target = float(np.clip((noisy - MOOD_CALM) / (MOOD_ENERGETIC - MOOD_CALM), 0, 1))
         self.mood += (target - self.mood) * min(1.0, dt / MOOD_TIME)
 
@@ -757,6 +815,8 @@ class Equalizer:
                 for t0, kind, n, strength in self.beats:
                     m = np.maximum(m, beat_mask(kind, self.t - t0, n) * strength)
                 out = np.maximum(out, out + (tint - out) * np.clip(m, 0, 1)[..., None])
+        if drops and self.pulse > 0.01:
+            out += (hi - out) * self.pulse                    # v4 drum pulse
         if drops and self.flash > 0.01:
             out += (hi - out) * self.flash * (0.75 if v2 else 0.85) * self.flash_scale()
         if notes:
