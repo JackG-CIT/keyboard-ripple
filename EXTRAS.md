@@ -20,7 +20,7 @@ moments. Pausing and resuming never counts. There are two styles, picked per slo
 | Style | What flashes |
 |---|---|
 | **v2 Beats + patterns** (default) | Big hits flash, as strongly as they stand out from the rest of the song. A loud entrance after a quiet part is a **drop**: a full flash and a shockwave out from the middle. Bass notes and kicks light up patterns that change every 8 beats, and build-ups get brighter as they climb. |
-| **v3 Notes** | The actual notes instead of the frequency mix, **low on the left, high on the right**. Each note is a solid column of the slot's color, as tall as the note is strong: it flashes at the top when struck and shrinks as it rings. The melody note gets the brightest top. Only clearly big moments flash the board; drops still get the shockwave. |
+| **v3 Notes** | The actual notes, **one per column, low on the left and high on the right**, covering the octave and a half around the melody (the view follows the melody; a note outside it shows an octave in). The **main note** (the melody) is one tall, solid column of the slot's color; every other note is a single key on the bottom row, so nothing competes with it. Notes stay solid through flashes and drops. |
 | **v1 Classic** | One big white flash when the music comes back in loud after a quieter stretch. Works for EDM; it tends to misfire on piano and other music with lots of natural loud/quiet swings. |
 
 v2 and v3 compare each moment with the last 30 seconds of the song, so quiet songs, loud songs and a
