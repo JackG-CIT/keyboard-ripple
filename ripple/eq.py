@@ -64,6 +64,13 @@ NOTE_CONFIRM = 0.045                   # seconds a weak note must be heard befor
 NOTE_STRONG = 0.6                      # notes at least this strong light at once
 NEW_MAIN = 0.25                        # seconds a freshly struck strong note counts as the main note
 MAIN_HOLD = 0.15                       # seconds a main note keeps the tall bar before another can take it
+# v3 auto mood: drums and cymbals are noise in the 2.5-5 kHz band; piano and voices are clean tones there.
+# Measured: soft piano 0.00-0.03, The Nights 0.16-0.19, a loud dramatic opening 0.2-0.3, EDM ~0.58.
+# Calm songs (mood 0) get no flashes and notes that linger; energetic songs (mood 1) get everything.
+MOOD_CALM, MOOD_ENERGETIC = 0.06, 0.16  # high-band noisiness for mood 0 and mood 1
+MOOD_GATE_DB = -40.0                   # ignore frames whose high band is this quiet (just hiss)
+MOOD_TIME = 6.0                        # seconds the mood takes to change
+CALM_FADE = 0.45                       # notes fade this much slower in calm songs
 NOTE_MAX = 5                           # at most this many notes lit at once: the strongest
 
 # v2 beats: a kick is the bass jumping this far above its recent average
@@ -171,6 +178,8 @@ class Equalizer:
         self.main_t = -99.0                    # when it became the main note
         self.low = 24                          # the leftmost note shown (24 = C4)
         self.recent_main = collections.deque()  # (time, main note) over WINDOW_SPAN
+        self.mood = 0.5                        # 0 = calm, 1 = energetic (v3 auto mood)
+        self.auto = True
 
     def _bands(self, rate):
         f = np.fft.rfftfreq(FFT, 1 / rate)
@@ -185,10 +194,11 @@ class Equalizer:
         self.kick_bins = (a, max(int(np.searchsorted(fb, BEAT_HZ[1])), a + 1))
         return lo, up
 
-    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0):
+    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0, auto=True):
         """x: the latest samples (mono float). Returns True on the frame a drop is detected."""
         self.t += dt
         self.style = style if style in DROP else "v1"
+        self.auto = auto
         if rate != self.rate:
             self.rate, self.edges = rate, self._bands(rate)
         if self.style == "v3":
@@ -360,6 +370,8 @@ class Equalizer:
             x = np.concatenate([np.zeros(need - len(x)), x])
         x = x[-need:]
         silent = self.an.update(x, dt)
+        if not silent:
+            self._mood(x, rate, dt)
         found = self.an.detect(x, dt, 1.0, silent)
         self.note_seen = np.where(found > 0, self.note_seen + dt, 0.0)
         found = np.where((self.note_seen >= NOTE_CONFIRM - 1e-6) | (found >= NOTE_STRONG), found, 0.0)
@@ -367,7 +379,8 @@ class Equalizer:
         struck = (found > 0) & (self.note_lvl < 0.25)
         self.struck_t = np.where(struck, self.t, self.struck_t)
         self.note_strike = np.where(struck, 1.0, self.note_strike * math.exp(-dt / NOTE_STRIKE))
-        self.note_lvl = np.maximum(found, self.note_lvl - dt * NOTE_FADE)
+        fade = NOTE_FADE * (CALM_FADE + (1 - CALM_FADE) * self.mood) if self.auto else NOTE_FADE
+        self.note_lvl = np.maximum(found, self.note_lvl - dt * fade)
         self.lead_lvl = np.maximum(lead, self.lead_lvl - dt * LEAD_FADE)
         # the main note: a strong note that was just struck (the highest, if several: melodies are
         # usually on top) shows at once; then the melody tracker's note, which takes ~50 ms to be sure
@@ -400,6 +413,21 @@ class Equalizer:
             want = int(np.clip(mid - N_BANDS // 2, 0, audio.N_NOTES - N_BANDS))
             if abs(want - self.low) >= WINDOW_MOVE:
                 self.low = want
+
+    def _mood(self, x, rate, dt):
+        """Calm (0) to energetic (1), from how noisy the 2.5-5 kHz band is, over several seconds."""
+        w = x[-512:] * np.hanning(512)
+        sp = np.abs(np.fft.rfft(w)) ** 2 + 1e-12
+        hi = sp[int(2500 * 512 / rate):]
+        if 10 * math.log10(hi.sum() / sp.sum()) < MOOD_GATE_DB:
+            return                                            # near-silent up there: only hiss, no info
+        noisy = float(np.exp(np.mean(np.log(hi))) / np.mean(hi))
+        target = float(np.clip((noisy - MOOD_CALM) / (MOOD_ENERGETIC - MOOD_CALM), 0, 1))
+        self.mood += (target - self.mood) * min(1.0, dt / MOOD_TIME)
+
+    def flash_scale(self):
+        """How much flashes and shockwaves show: less in calm songs (v3 with auto mood)."""
+        return self.mood if self.style == "v3" and self.auto else 1.0
 
     def column(self, i):
         """The column note i is drawn in: its own, or an octave in if it's outside the window."""
@@ -472,7 +500,7 @@ class Equalizer:
         if v2:
             age = self.t - self.drop_t
             if age < 1.2:
-                out += (hi - out) * shock_mask(age)[..., None]
+                out += (hi - out) * (shock_mask(age) * self.flash_scale())[..., None]
             if self.beats:
                 tint = color + (hi - color) * 0.6                      # beats are a paler version of the color
                 m = np.zeros((ROWS, COLS))
@@ -480,7 +508,7 @@ class Equalizer:
                     m = np.maximum(m, beat_mask(kind, self.t - t0, n) * strength)
                 out = np.maximum(out, out + (tint - out) * np.clip(m, 0, 1)[..., None])
         if drops and self.flash > 0.01:
-            out += (hi - out) * self.flash * (0.75 if v2 else 0.85)
+            out += (hi - out) * self.flash * (0.75 if v2 else 0.85) * self.flash_scale()
         if notes:
             self._draw_notes(out, color, hi)
         return np.clip(out, 0, 255)
@@ -492,5 +520,5 @@ class Equalizer:
         c = color * (0.15 + 0.85 * self.bass) * light
         if drops:
             beat = self.beat_light() * 0.7 if self.style in PROFILE else 0.0
-            c = c + (hi - c) * max(self.flash * 0.85, beat)
+            c = c + (hi - c) * max(self.flash * 0.85 * self.flash_scale(), beat)
         return c
