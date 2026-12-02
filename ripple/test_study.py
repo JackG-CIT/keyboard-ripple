@@ -163,7 +163,33 @@ def options():
         check("your own preset in study.json works", s2.ambient == "forest" and s2.frame(1.0).max() > 0)
 
 
+def study_key():
+    with tempfile.TemporaryDirectory() as d:
+        s = study.Study(d)
+        s.study_key(True, "rain", False, now=0.0)
+        img_rain = s.frame(1.0)
+        check("a Study key shows study lighting with its background", s.active() and s.timer.phase is None
+              and img_rain[..., 2].mean() > img_rain[..., 0].mean())
+        s.study_key(False, now=2.0)
+        check("switching to another key turns it off", not s.active())
+        s.study_key(True, "not a preset", True, now=10.0)
+        check("an unknown background falls back to the default, and the timer starts",
+              s.active() and s.timer.phase == "focus" and s.frame(11.0).max() > 0)
+        s.study_key(False, now=70.0)
+        check("switching away pauses the timer and shows your normal lighting",
+              s.timer.paused_at is not None and not s.active())
+        s.study_key(True, "", True, now=500.0)
+        left = s.timer.remaining(560.0, s.cfg)
+        check("switching back resumes where it left off", s.timer.paused_at is None and abs(left - (25 * 60 - 120)) < 0.5,
+              f"{left:.0f} s left")
+        s.command("pomodoro pause", now=600.0)
+        s.study_key(False, now=610.0)
+        s.study_key(True, "", True, now=620.0)
+        check("a timer you paused yourself stays paused", s.timer.paused_at is not None)
+
+
 if __name__ == "__main__":
+    study_key()
     presets()
     pomodoro_cycle()
     controls()

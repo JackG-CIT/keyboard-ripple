@@ -376,6 +376,9 @@ class Study:
         self.ambient_over = {}                   # speed / brightness set from the command line
         self.fx_state = {}
         self.timer = Pomodoro()
+        self.on_key = False                      # a key set to Study is the active one
+        self.key_preset = ""                     # that key's background ("" = the default)
+        self.key_paused = False                  # the timer was paused because you switched away from it
         self.status_t = 0.0
         self.last_t = None
         self._load_state()
@@ -403,7 +406,27 @@ class Study:
             pass
 
     def active(self):
-        return self.ambient is not None or self.timer.phase is not None
+        return (self.ambient is not None or self.on_key
+                or (self.timer.phase is not None and not self.key_paused))
+
+    def study_key(self, on, preset="", start_timer=False, now=None):
+        """Ripple calls this every frame: is the active key a Study key? Switching to one shows its background
+        (and starts the timer if it's set to); switching away pauses the timer, and switching back resumes it."""
+        now = time.time() if now is None else now
+        self.key_preset = preset if on else ""
+        if on == self.on_key:
+            return
+        self.on_key = on
+        t = self.timer
+        if on:
+            if self.key_paused:
+                self.key_paused = False
+                t.resume(now)
+            elif start_timer and t.phase is None:
+                t.start(now)
+        elif t.phase is not None and t.paused_at is None:
+            t.pause(now)
+            self.key_paused = True
 
     def keep_typing_effects(self):
         return self.cfg["typing_effects_while_studying"]
@@ -449,10 +472,12 @@ class Study:
                 self.timer.start(now)
             elif what in ("pause", "resume", "toggle"):
                 getattr(self.timer, what)(now)
+                self.key_paused = False                         # you took control of the timer
             elif what == "skip" and self.timer.phase:
                 self.timer.advance(now, self.cfg, finished=False)
             elif what == "stop":
                 self.timer.stop()
+                self.key_paused = False
         elif words[:1] == ["ambient"] and len(words) > 1:
             what = words[1]
             if what == "off":
@@ -470,6 +495,7 @@ class Study:
         elif words[:1] == ["stop"]:
             self.timer.stop()
             self.ambient = None
+            self.key_paused = False
         self._write_status(now)
 
     def frame(self, now, base=None):
@@ -477,8 +503,9 @@ class Study:
         no ambient effect is chosen and the Pomodoro background is 'none')."""
         dt = 0.0 if self.last_t is None else min(0.2, now - self.last_t)
         self.last_t = now
-        name = self.ambient or (self.cfg["pomodoro"]["background"] if self.timer.phase else None)
         presets = self.cfg["ambient"]["presets"]
+        key_bg = (self.key_preset if self.key_preset in presets else self.cfg["ambient"]["default"]) if self.on_key else None
+        name = self.ambient or key_bg or (self.cfg["pomodoro"]["background"] if self.timer.phase else None)
         if name in presets:
             p = {**presets[name], **(self.ambient_over if name == self.ambient else {})}
             cols = [rgb(c) for c in p["colors"]]

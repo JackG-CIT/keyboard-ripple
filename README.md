@@ -72,7 +72,7 @@ Ripple will then start hidden in the tray when you sign in. Add `-Remove` to the
 | Part | What it's for |
 |---|---|
 | **Top bar** | Status, **Overall brightness** (all slots), and **Hide typing** |
-| **Keys** (left) | Your 10 slots. Click one to use it and edit it. **EQ** means it's set to the equalizer. |
+| **Keys** (left) | Your 10 slots. Click one to use it and edit it. **EQ** / **Study** show which keys use those. |
 | **Editor** (right) | Settings for the selected slot only, all on one page in three columns |
 | **Bottom** | **Keybinds…**, **Archived music modes…**, and **Give lights to Chroma Studio** |
 
@@ -179,6 +179,8 @@ flashing) and it uses very little CPU (about 6% of one core on my PC).
 
 ### Starting it
 **Easiest:** click **Study…** at the bottom of Ripple's window. It has the timer buttons (Start/Pause/Resume, Skip, Stop timer) with a live countdown, every timer setting, the background picker with its speed and brightness, and the evening auto-warm times. Changes save to `study.json`.
+
+**On an F-key:** pick a key, click **Study** at the top right (next to Ripple / Equalizer), and choose its **Background** in the **Study key** section. Pressing that key shows the study lighting; tick **Start the Pomodoro when this key is chosen** to start the timer too. Switching to another key pauses the timer and brings your normal lighting back; switching back resumes it. Use **Move to › Swap** to put it on whichever F-key you like.
 
 Or from the command line, in the `ripple` folder (in PowerShell, put `.\` in front, e.g. `.\pomodoro start`):
 

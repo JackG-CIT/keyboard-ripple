@@ -40,7 +40,7 @@ Y_SCALE = 1.15
 
 DEFAULTS = {"color": "#00ffff", "bg": "#00003c", "random": False,
             "speed": 22.0, "reach": 4.0, "width": 1.2, "flash": 0.35, "glow_keys": 8,
-            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "eq_melody": False, "eq_steady": 0.0, "eq_pulse": 60.0, "eq_bars": 30.0, "eq_bar_own": False, "eq_bar_color": "#3060ff", "presets": {}, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
+            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "eq_melody": False, "eq_steady": 0.0, "eq_pulse": 60.0, "eq_bars": 30.0, "eq_bar_own": False, "eq_bar_color": "#3060ff", "study_preset": "", "study_timer": False, "presets": {}, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
             "bg_level": 35.0, "strength": 2.0,
             "mode": "ripple", "m_bright": 100.0, "m_sens": 1.0, "m_idle": 5.0, "m_fade": 0.6, "m_boost": 2.5, "lead_count": 2, "lead_fade": 0.25,
             "audio_colors": ["#0040ff", "#00e0ff", "#9b30ff"],
@@ -112,8 +112,9 @@ KEYMAP = build_keymap()
 SLOT_VKS = {0x7C: "F1", 0x7D: "F2", 0x7E: "F3", 0x7F: "F4", 0x80: "F5", 0x81: "F6",
             0x82: "F7", 0x83: "F8", 0x84: "F9", 0x85: "F10"}
 SLOT_KEYS = ("color", "bg", "random", "waves", "mouse_waves", "speed", "reach", "width", "flash", "glow_keys",
-             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto", "eq_melody", "eq_steady", "eq_pulse", "eq_bars", "eq_bar_own", "eq_bar_color")
-EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)")]
+             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto", "eq_melody", "eq_steady", "eq_pulse", "eq_bars", "eq_bar_own", "eq_bar_color", "study_preset", "study_timer")
+EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)"),
+           ("study", "Study (calm background, optional Pomodoro)")]
 LOOK_KEYS = ("bg_level", "strength", "wave_boost")       # shared by all keys before they became per key
 COLOR_KEYS = ("color", "bg", "eq_bar_color")
 # Red, orange, yellow, green, blue, indigo, violet, then random and two custom slots.
@@ -559,6 +560,8 @@ class Engine(threading.Thread):
                 cmd, args = self.study_queue.get()
                 self.study.command(cmd, args, time.time())
             self.study.poll(time.time())
+            self.study.study_key(s["mode"] == "ripple" and s["effect"] == "study", s["study_preset"],
+                                 s["study_timer"], time.time())
             studying = self.study.active()
             equalizer = s["mode"] == "ripple" and s["effect"] == "equalizer" and not studying
             musical = (s["mode"] in MUSIC_MODES or equalizer) and not studying
@@ -709,6 +712,8 @@ def clean_slot(slot, fallback):
             ok = is_color(v)
         elif k == "effect":
             ok = v in dict(EFFECTS)
+        elif k == "study_preset":
+            ok = isinstance(v, str) and len(v) <= 40
         elif k == "eq_style":
             ok = v in eq.STYLES
         elif k in RANGES:
@@ -1073,7 +1078,7 @@ def main():
         c.configure(bg=back)
         key.configure(fg=TEXT if on else "#c9ccd1")
         label.configure(text=names[name])
-        tag.configure(text="EQ" if slot["effect"] == "equalizer" else "")
+        tag.configure(text={"equalizer": "EQ", "study": "Study"}.get(slot["effect"], ""))
 
     for name in SLOT_COLORS:
         make_row(name)
@@ -1095,7 +1100,7 @@ def main():
     seg = ttk.Frame(top, style="Panel.TFrame")
     seg.pack(side="right")
     effect_buttons = {}
-    for k, text in (("ripple", "Ripple"), ("equalizer", "Equalizer")):
+    for k, text in (("ripple", "Ripple"), ("equalizer", "Equalizer"), ("study", "Study")):
         b = ttk.Button(seg, text=text, style="Seg.TButton", command=lambda k=k: change(effect=k))
         b.pack(side="left", padx=(P(2), 0))
         effect_buttons[k] = b
@@ -1173,6 +1178,20 @@ def main():
     ttk.Label(t_lit, text="Older keys fade out when newer ones push past the limit. "
                           "Use Hide typing when entering passwords.",
               style="Dim.TLabel", justify="left", wraplength=COL_W).pack(anchor="w", pady=(P(8), 0))
+
+    # Study key: this key shows study lighting (see Study... for the timer and backgrounds)
+    section(t_lit, "Study key")
+    study_note = ttk.Label(t_lit, style="Dim.TLabel", justify="left", wraplength=COL_W)
+    study_note.pack(anchor="w")
+    row = ttk.Frame(t_lit, style="Panel.TFrame")
+    row.pack(fill="x", pady=P(2))
+    ttk.Label(row, text="Background").pack(side="left")
+    study_bg = tk.StringVar()
+    study_bg_box = ttk.Combobox(row, textvariable=study_bg, state="readonly", width=16)
+    study_bg_box.pack(side="right")
+    study_bg_box.bind("<<ComboboxSelected>>", lambda _e: change(
+        study_preset="" if study_bg.get() == "(default)" else study_bg.get()))
+    toggle(t_lit, "Start the Pomodoro when this key is chosen", "study_timer")
 
     # Equalizer
     section(t_eq, "Equalizer (music bars)")
@@ -1696,6 +1715,10 @@ def main():
                   "the same way as last time.",
             "v5": "v4 plus a pulse locked to the main drum beat, and the frequency bars dimly underneath "
                   "the notes."}[s["eq_style"]])
+        study_bg_box["values"] = ["(default)"] + list(engine.study.cfg["ambient"]["presets"])
+        study_bg.set(s["study_preset"] or "(default)")
+        study_note.config(text="On for this key: switching away pauses the timer, coming back resumes it."
+                          if s["effect"] == "study" else "Off for this key: choose Study at the top right to use it.")
         eq_note.config(text="On for this key." if s["effect"] == "equalizer" else
                        "Off for this key: choose Equalizer at the top right to use it.")
         if swap_var.get() in ("", name):
