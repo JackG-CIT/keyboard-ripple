@@ -1,11 +1,13 @@
 """System-audio capture (WASAPI loopback, no microphone) and music analysis.
 
-Audio is analysed in memory and discarded. Nothing is recorded, saved or sent.
+Audio is analysed in memory and discarded. Nothing is recorded, saved or sent, except when you press
+the Mark key: then the last 10 seconds are saved to the marks folder next to Ripple, for tuning.
 
 Pitch method: a constant-Q transform (one filter per semitone) whose windows all end
 at the newest sample, so high notes react fast and low notes stay sharp. Overtones are
 then subtracted and only clear peaks are kept, which allows chords.
 """
+import collections
 import ctypes
 import math
 import threading
@@ -189,13 +191,23 @@ class Decimator:
 class LoopbackCapture(threading.Thread):
     """Captures whatever the default playback device is playing."""
 
+    HISTORY = 12.0                            # seconds kept for marks (see recent())
+
     def __init__(self):
         super().__init__(daemon=True)
         self.stop_flag = threading.Event()
         self.lock = threading.Lock()
         self.rate = None
         self.ring = np.zeros(0, np.float32)
+        self.history = collections.deque()    # recent blocks, up to HISTORY seconds, kept only in memory
+        self.kept = 0
         self.status = "opening audio"
+
+    def recent(self, seconds):
+        """The last `seconds` of audio, for a mark. Nothing is kept longer than HISTORY."""
+        with self.lock:
+            x = np.concatenate(list(self.history)) if self.history else np.zeros(0, np.float32)
+        return x[-int(seconds * self.rate):] if self.rate else x
 
     def latest(self, n):
         with self.lock:
@@ -206,6 +218,10 @@ class LoopbackCapture(threading.Thread):
     def _push(self, x):
         with self.lock:
             self.ring = np.concatenate([self.ring, x])[-int(self.rate):]
+            self.history.append(x)
+            self.kept += len(x)
+            while self.history and self.kept - len(self.history[0]) >= self.HISTORY * self.rate:
+                self.kept -= len(self.history.popleft())
 
     def run(self):
         import comtypes

@@ -63,8 +63,13 @@ NOTE_CONFIRM = 0.045                   # seconds a weak note must be heard befor
                                        # all detections are one-frame blips, and they're weak)
 NOTE_STRONG = 0.6                      # notes at least this strong light at once
 NEW_MAIN = 0.25                        # seconds a freshly struck strong note counts as the main note
-MAIN_HOLD = 0.05                       # seconds a main note keeps the tall bar before another can take it
-                                       # (short, so runs of 12 notes/s get through; still stops 1-2 frame flicker)
+# v3 steadiness (0..1, a slider): how long the main note keeps the tall bar before another can take it,
+# and how long a side note must sound before it shows. 0 catches runs of 12 notes/s; 1 is calm.
+HOLD_MIN, HOLD_MAX = 0.05, 0.30        # seconds the tall bar is held, at steadiness 0 and 1
+SIDE_MIN, SIDE_MAX = 0.0, 0.15         # seconds a side note must sound before it shows
+DEFAULT_STEADY = 0.0
+STEP_DOWN = 2                          # while the main note rings, a new note below it only takes over if it's
+                                       # a step away (a descending run) - harmony notes under the melody can't
 V3_Q = 18.0                            # note finder sharpness for v3: a bit shorter listening window than the
                                        # archived modes' 24, so fast notes come through; still tells semitones apart
 # v3 auto mood: drums and cymbals are noise in the 2.5-5 kHz band; piano and voices are clean tones there.
@@ -209,6 +214,8 @@ class Equalizer:
         self.background = np.zeros(audio.N_NOTES, bool)
         self.auto = True
         self.melody_only = False
+        self.steady = DEFAULT_STEADY
+        self.note_on = np.zeros(audio.N_NOTES)  # how long each note has been lit
 
     def _bands(self, rate):
         f = np.fft.rfftfreq(FFT, 1 / rate)
@@ -223,12 +230,13 @@ class Equalizer:
         self.kick_bins = (a, max(int(np.searchsorted(fb, BEAT_HZ[1])), a + 1))
         return lo, up
 
-    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0, auto=True, melody=False):
+    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0, auto=True, melody=False, steady=None):
         """x: the latest samples (mono float). Returns True on the frame a drop is detected."""
         self.t += dt
         self.style = style if style in DROP else "v1"
         self.auto = auto
         self.melody_only = melody              # v3: just the main melody note, no side notes or flashes
+        self.steady = DEFAULT_STEADY if steady is None else steady
         if rate != self.rate:
             self.rate, self.edges = rate, self._bands(rate)
         if self.style == "v3":
@@ -423,6 +431,7 @@ class Equalizer:
         self.note_strike = np.where(struck, 1.0, self.note_strike * math.exp(-dt / NOTE_STRIKE))
         fade = NOTE_FADE * (CALM_FADE + (1 - CALM_FADE) * self.mood) if self.auto else NOTE_FADE
         self.note_lvl = np.maximum(found, self.note_lvl - dt * fade)
+        self.note_on = np.where(self.note_lvl > 0.02, self.note_on + dt, 0.0)
         self.lead_lvl = np.maximum(lead, self.lead_lvl - dt * LEAD_FADE)
         # the main note: a strong note that was just struck (the highest, if several: melodies are
         # usually on top) shows at once; then the melody tracker's note, which takes ~50 ms to be sure
@@ -436,8 +445,9 @@ class Equalizer:
         # drone takes it in every gap and the tall bar bounces between the melody and the bass.
         old = self.main
         ringing = old >= 0 and lvl[old] > MAIN_KEEP and self.t - self.struck_t[old] < VOICE_TIME
-        if ringing:
-            fresh = fresh[fresh >= old - VOICE_RANGE]          # the bass can't steal a ringing melody note
+        if ringing:                            # melodies are on top: notes below can't steal a ringing one,
+            below = VOICE_RANGE if lvl[old] < 0.5 else STEP_DOWN       # except a step down, or once it fades
+            fresh = fresh[fresh >= old - below]
         keep = ringing and not len(fresh)
         for allowed in (() if keep else (~self.background, np.ones(audio.N_NOTES, bool))):
             f, h = fresh[allowed[fresh]], held[allowed[held]]
@@ -455,8 +465,9 @@ class Equalizer:
         if keep:
             main = old
         struck_now = main in fresh and lvl[main] >= lvl[old] + 0.1 and lvl[old] < 0.8 if old >= 0 else True
-        if (main != old and old >= 0 and lvl[old] > 0.4 and self.t - self.main_t < MAIN_HOLD
-                and not struck_now):
+        hold_for = HOLD_MIN + (HOLD_MAX - HOLD_MIN) * self.steady
+        if (main != old and old >= 0 and lvl[old] > 0.4 and self.t - self.main_t < hold_for
+                and not (struck_now and self.t - self.main_t >= HOLD_MIN)):
             main = old                         # one tall bar at a time, and it doesn't flicker
         if main != old:
             self.main_t = self.t
@@ -519,6 +530,8 @@ class Equalizer:
             main = i == self.main
             if self.melody_only and not main:
                 continue
+            if not main and self.note_on[i] < SIDE_MIN + (SIDE_MAX - SIDE_MIN) * self.steady:
+                continue                                      # side notes that only blip don't show
             tall = min(1.0, max(0.15, (shown[i] - 0.25) / 0.6)) * ROWS     # notes come in at ~0.6..0.9
             tall = max(tall, MAIN_ROWS) if main else min(tall * OTHER_ROWS / ROWS, OTHER_ROWS) * self.sink[i]
             c = self.column(int(i))

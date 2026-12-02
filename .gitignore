@@ -4,3 +4,4 @@ settings.json
 settings.json.tmp
 *.before-*
 rollerseek/bin/
+marks/

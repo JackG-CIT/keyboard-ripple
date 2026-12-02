@@ -6,6 +6,7 @@ Music modes listen to system audio in memory only; nothing is recorded.
 Closing the window hides it in the tray. Quit from the tray menu to stop; choosing
 "Chroma Studio" there releases the lights to your native Razer profile.
 """
+import collections
 import colorsys
 import copy
 import ctypes
@@ -38,7 +39,7 @@ Y_SCALE = 1.15
 
 DEFAULTS = {"color": "#00ffff", "bg": "#00003c", "random": False,
             "speed": 22.0, "reach": 4.0, "width": 1.2, "flash": 0.35, "glow_keys": 8,
-            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "eq_melody": False, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
+            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "eq_melody": False, "eq_steady": 0.0, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
             "bg_level": 35.0, "strength": 2.0,
             "mode": "ripple", "m_bright": 100.0, "m_sens": 1.0, "m_idle": 5.0, "m_fade": 0.6, "m_boost": 2.5, "lead_count": 2, "lead_fade": 0.25,
             "audio_colors": ["#0040ff", "#00e0ff", "#9b30ff"],
@@ -110,7 +111,7 @@ KEYMAP = build_keymap()
 SLOT_VKS = {0x7C: "F1", 0x7D: "F2", 0x7E: "F3", 0x7F: "F4", 0x80: "F5", 0x81: "F6",
             0x82: "F7", 0x83: "F8", 0x84: "F9", 0x85: "F10"}
 SLOT_KEYS = ("color", "bg", "random", "waves", "mouse_waves", "speed", "reach", "width", "flash", "glow_keys",
-             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto", "eq_melody")
+             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto", "eq_melody", "eq_steady")
 EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)")]
 LOOK_KEYS = ("bg_level", "strength", "wave_boost")       # shared by all keys before they became per key
 COLOR_KEYS = ("color", "bg")
@@ -124,14 +125,17 @@ OLD_COLORS = {"F1": "#00ffff", "F2": "#0078ff", "F3": "#9b30ff", "F4": "#ff2020"
               "F6": "#ffffff", "F8": "#ff8000", "F9": "#ff3ca0", "F10": "#ffe000"}
 RANGES = {"speed": (5, 60), "reach": (1, 12), "width": (0.5, 4), "flash": (0.1, 6), "glow_keys": (0, 15),
           "bg_level": (0, 100), "strength": (1, 4), "wave_boost": (0, 100), "eq_sens": (0.3, 3),
-          "eq_white": (0, 100), "eq_solid": (0, 100), "eq_hold": (0, 100)}
+          "eq_white": (0, 100), "eq_solid": (0, 100), "eq_hold": (0, 100), "eq_steady": (0, 100)}
 SLOT_CELLS = {name: (0, 3 + i) for i, name in enumerate(SLOT_COLORS)}   # where a slot's key sits: F1..F10
 SHOT_CELL = (1, 17)            # PgUp
 WINDOW_SLOT = "F7"             # pressing this slot's key twice also opens the window
 DOUBLE_PRESS = 0.35
 MOD_VKS = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12}
-ACTIONS = list(SLOT_COLORS) + ["window", "screen"]
-ACTION_NAMES = {"window": "Open this window", "screen": "Copy the screen to the clipboard"}
+ACTIONS = list(SLOT_COLORS) + ["window", "screen", "mark"]
+ACTION_NAMES = {"window": "Open this window", "screen": "Copy the screen to the clipboard",
+                "mark": "Mark: the music lights looked wrong here (saves the last 10 s)"}
+MARKS = os.path.join(HERE, "marks")
+MARK_SECONDS = 10.0
 
 
 def bind(vk, *mods):
@@ -143,7 +147,7 @@ def bind(vk, *mods):
 DEFAULT_KEYS = {**{name: [bind(0x7C + i)] for i, name in enumerate(list(SLOT_COLORS)[:6])},
                 "F3": [bind(0x87), bind(0x7E)],
                 "F7": [bind(0x82)], "F8": [bind(0x83)], "F9": [bind(0x84)], "F10": [bind(0x85)],
-                "window": [], "screen": [bind(0x86)]}
+                "window": [], "screen": [bind(0x86)], "mark": [bind(0x4D, "alt", "ctrl")]}
 
 
 def clean_keys(keys):
@@ -433,6 +437,7 @@ class Engine(threading.Thread):
         self.show_window = threading.Event()
         self.music = None
         self.eq = None
+        self.trace = collections.deque(maxlen=int(MARK_SECONDS * MUSIC_FPS))   # what the equalizer showed
         # RollerSeek releases these once per roller notch while Ctrl+Shift is held.
         self.k32 = ctypes.WinDLL("kernel32")
         self.k32.CreateSemaphoreW.restype = ctypes.c_void_p
@@ -459,6 +464,28 @@ class Engine(threading.Thread):
             while self.k32.WaitForSingleObject(handle, 0) == 0:
                 total += step
         return total
+
+    def save_mark(self, s):
+        """Save the last few seconds of audio and what the equalizer showed, for tuning. M flashes white
+        when saved, red when there was nothing to save."""
+        cap = self.music.cap if self.music else None
+        trace = s.get("_trace", [])
+        ok = False
+        try:
+            x = cap.recent(MARK_SECONDS) if cap and cap.rate else np.zeros(0)
+            if cap and cap.rate and len(x) > cap.rate:
+                os.makedirs(MARKS, exist_ok=True)
+                name = os.path.join(MARKS, time.strftime("mark-%Y%m%d-%H%M%S"))
+                np.savez_compressed(name + ".npz", x=x.astype(np.float32), rate=cap.rate)
+                info = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": len(x) / cap.rate,
+                        "slot": s["active"], "settings": {k: s[k] for k in SLOT_KEYS},
+                        "trace": trace}           # per frame: seconds before the mark, main note, style, mood, flash
+                with open(name + ".json", "w", encoding="utf-8") as f:
+                    json.dump(info, f)
+                ok = True
+        except (OSError, ValueError, TypeError):
+            ok = False
+        self.announcements.put((0, KEYMAP[0x4D], rgb("#ffffff" if ok else "#ff0000")))
 
     def shot_done(self, ok):
         """White ripple = copied, red = it failed."""
@@ -537,6 +564,12 @@ class Engine(threading.Thread):
                     if action == "screen":
                         screenshot.copy_screen_async(self.shot_done)
                         continue
+                    if action == "mark":
+                        now_t = time.perf_counter()
+                        trace = [(round(t - now_t, 3), *rest) for t, *rest in self.trace]
+                        threading.Thread(target=self.save_mark, args=(dict(s, _trace=trace),),
+                                         daemon=True).start()
+                        continue
                     if action == "window":
                         self.show_window.set()
                         continue
@@ -582,7 +615,9 @@ class Engine(threading.Thread):
             if equalizer and self.music.cap.rate:
                 self.eq = self.eq or eq.Equalizer()
                 self.eq.step(self.music.cap.latest(eq.SAMPLES), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"],
-                             s["eq_hold"] / 100, s["eq_auto"], s["eq_melody"])
+                             s["eq_hold"] / 100, s["eq_auto"], s["eq_melody"], s["eq_steady"] / 100)
+                self.trace.append((t0, self.eq.main, self.eq.style, round(self.eq.mood, 2),
+                                   round(self.eq.flash * self.eq.flash_scale(), 2)))
             base = None
             if equalizer and self.eq:
                 base = self.eq.frame(np.broadcast_to(shown_bg(s), (ROWS, COLS, 3)), rgb(s["color"]), s["eq_drops"],
@@ -1123,6 +1158,7 @@ def main():
     style_note.pack(anchor="w", pady=(P(4), 0))
     toggle(t_eq, "Auto mood  (v3: calm songs get no flashes, longer notes)", "eq_auto")
     toggle(t_eq, "Melody only  (v3: just the main note, nothing else)", "eq_melody")
+    slider(t_eq, "Steadiness  (v3: higher = calmer, lower = catches fast notes)", "eq_steady", 5, "{:g}%")
     slider(t_eq, "Whites  (lower = your color instead)", "eq_white", 5, "{:g}%")
     slider(t_eq, "Bar color strength  (more solid)", "eq_solid", 5, "{:g}%")
     contrast_row = ttk.Frame(t_eq, style="Panel.TFrame")
