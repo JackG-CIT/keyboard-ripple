@@ -447,6 +447,7 @@ class Engine(threading.Thread):
         self.eq = None
         self.trace = collections.deque(maxlen=int(MARK_SECONDS * MUSIC_FPS))   # what the equalizer showed
         self.study = study.Study(HERE)
+        self.study_queue = queue.SimpleQueue()        # (command, args) from the Study window
         # RollerSeek releases these once per roller notch while Ctrl+Shift is held.
         self.k32 = ctypes.WinDLL("kernel32")
         self.k32.CreateSemaphoreW.restype = ctypes.c_void_p
@@ -554,6 +555,9 @@ class Engine(threading.Thread):
                 master, change = s["master"], t0
             if (s["mode"] != "native") != live:
                 return                       # start or release the Chroma session
+            while not self.study_queue.empty():
+                cmd, args = self.study_queue.get()
+                self.study.command(cmd, args, time.time())
             self.study.poll(time.time())
             studying = self.study.active()
             equalizer = s["mode"] == "ripple" and s["effect"] == "equalizer" and not studying
@@ -1452,6 +1456,210 @@ def main():
         redraw()
 
     ttk.Button(foot, text="Keybinds...", command=open_keybinds).pack(side="right")
+
+    # ---- Study window: the Pomodoro timer and study backgrounds (study.py, settings in study.json) --------
+    study_window = []
+    ROW_NAMES = {"number": "Number row (1-0)", "f_row": "F-row", "spacebar": "Spacebar row"}
+
+    def open_study():
+        if study_window and study_window[0].winfo_exists():
+            study_window[0].deiconify()
+            study_window[0].lift()
+            return
+        cfg = study.load_config(os.path.join(HERE, "study.json"))
+        pom, amb, warm = cfg["pomodoro"], cfg["ambient"], cfg["auto_warm"]
+
+        def save_cfg():                         # Ripple reloads study.json as soon as it changes
+            path = os.path.join(HERE, "study.json")
+            try:
+                with open(path + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, indent=2)
+                os.replace(path + ".tmp", path)
+            except OSError:
+                pass
+
+        def send(cmd, **args):
+            engine.study_queue.put((cmd, args))
+
+        win = tk.Toplevel(root, bg=PANEL)
+        win.title("Study")
+        win.resizable(False, False)
+        study_window[:] = [win]
+        box = ttk.Frame(win, style="Panel.TFrame", padding=P(16))
+        box.pack(fill="both")
+        ttk.Label(box, text="Study", style="Head.TLabel").pack(anchor="w")
+        state = ttk.Label(box, style="Dim.TLabel")
+        state.pack(anchor="w")
+        cols = ttk.Frame(box, style="Panel.TFrame")
+        cols.pack(fill="x", pady=(P(6), 0))
+        left = ttk.Frame(cols, style="Panel.TFrame")
+        left.pack(side="left", fill="y")
+        right = ttk.Frame(cols, style="Panel.TFrame")
+        right.pack(side="left", fill="y", padx=(P(28), 0))
+
+        def number(parent, text, d, key, lo, hi, step=1, fmt="{:g}"):
+            """A labelled spin box bound to d[key]; saves when changed."""
+            row = ttk.Frame(parent, style="Panel.TFrame")
+            row.pack(fill="x", pady=P(2))
+            ttk.Label(row, text=text).pack(side="left")
+            var = tk.StringVar(value=fmt.format(d[key]))
+
+            def commit(_e=None):
+                try:
+                    v = min(hi, max(lo, float(var.get())))
+                except ValueError:
+                    v = d[key]
+                d[key] = v
+                var.set(fmt.format(v))
+                save_cfg()
+
+            sp = ttk.Spinbox(row, from_=lo, to=hi, increment=step, textvariable=var, width=6, command=commit)
+            sp.bind("<Return>", commit)
+            sp.bind("<FocusOut>", commit)
+            sp.pack(side="right")
+
+        def scale(parent, text, d, key, lo, hi, fmt, factor=1.0):
+            """A labelled slider bound to d[key] (shown as d[key] * factor); saves on release."""
+            frame = ttk.Frame(parent, style="Panel.TFrame")
+            frame.pack(fill="x", pady=(P(4), P(2)))
+            top = ttk.Frame(frame, style="Panel.TFrame")
+            top.pack(fill="x")
+            ttk.Label(top, text=text).pack(side="left")
+            value = ttk.Label(top, style="Dim.TLabel")
+            value.pack(side="right")
+
+            def moved(v):
+                d[key] = round(float(v) / factor, 3)
+                value.config(text=fmt.format(round(float(v))))
+
+            sc = ttk.Scale(frame, from_=lo, to=hi, orient="horizontal", command=moved, length=P(260))
+            sc.set(d[key] * factor)
+            sc.bind("<ButtonRelease-1>", lambda _e: save_cfg())
+            sc.pack(fill="x")
+            value.config(text=fmt.format(round(d[key] * factor)))
+            return sc
+
+        def check(parent, text, d, key):
+            var = tk.BooleanVar(value=d[key])
+            ttk.Checkbutton(parent, text=text, variable=var,
+                            command=lambda: (d.__setitem__(key, var.get()), save_cfg())).pack(anchor="w", pady=P(2))
+
+        # Pomodoro
+        section(left, "Pomodoro")
+        buttons = ttk.Frame(left, style="Panel.TFrame")
+        buttons.pack(anchor="w", pady=(0, P(4)))
+        go = ttk.Button(buttons, text="Start", command=lambda: send("pomodoro toggle"))
+        go.pack(side="left")
+        ttk.Button(buttons, text="Skip", command=lambda: send("pomodoro skip")).pack(side="left", padx=P(6))
+        ttk.Button(buttons, text="Stop timer", command=lambda: send("pomodoro stop")).pack(side="left")
+        number(left, "Focus (minutes)", pom, "focus_minutes", 1, 180)
+        number(left, "Short break (minutes)", pom, "short_break_minutes", 1, 60)
+        number(left, "Long break (minutes)", pom, "long_break_minutes", 1, 90)
+        number(left, "Sessions before a long break", pom, "sessions_before_long_break", 1, 12)
+        row = ttk.Frame(left, style="Panel.TFrame")
+        row.pack(fill="x", pady=P(2))
+        ttk.Label(row, text="Progress bar").pack(side="left")
+        bar_var = tk.StringVar(value=ROW_NAMES.get(pom["progress_row"], ROW_NAMES["number"]))
+        bar_box = ttk.Combobox(row, textvariable=bar_var, values=list(ROW_NAMES.values()), state="readonly", width=17)
+        bar_box.pack(side="right")
+        bar_box.bind("<<ComboboxSelected>>", lambda _e: (pom.__setitem__(
+            "progress_row", next(k for k, v in ROW_NAMES.items() if v == bar_var.get())), save_cfg()))
+        scale(left, "Timer brightness", pom, "brightness", 5, 100, "{}%", 100)
+        colors = ttk.Frame(left, style="Panel.TFrame")
+        colors.pack(anchor="w", pady=(P(6), P(2)))
+        for key, text in (("focus", "Focus"), ("break", "Break"), ("long_break", "Long break"), ("counter", "Counter")):
+            cell = ttk.Frame(colors, style="Panel.TFrame")
+            cell.pack(side="left", padx=(0, P(10)))
+            c = chip(cell, 26)
+
+            def choose(key=key, c=c):
+                col = colorchooser.askcolor(pom["colors"][key], title=f"{key.replace('_', ' ')} color", parent=win)[1]
+                if col:
+                    pom["colors"][key] = col
+                    paint_chip(c, col, col)
+                    save_cfg()
+
+            c.bind("<Button-1>", lambda _e, f=choose: f())
+            c.configure(cursor="hand2")
+            paint_chip(c, pom["colors"][key], pom["colors"][key])
+            c.pack()
+            ttk.Label(cell, text=text, style="Dim.TLabel").pack()
+        check(left, "Start the next phase by itself", pom, "auto_start_next")
+        check(left, "Focus mode (dim keys outside the typing area)", pom, "focus_mode")
+        check(left, "Breathe the last key in the final minute", pom, "warning")
+
+        # Background
+        section(right, "Background")
+        names = list(amb["presets"])
+        pick = tk.StringVar(value=engine.study.ambient or amb["default"])
+        row = ttk.Frame(right, style="Panel.TFrame")
+        row.pack(fill="x", pady=P(2))
+        preset_box = ttk.Combobox(row, textvariable=pick, values=names, state="readonly", width=16)
+        preset_box.pack(side="left")
+        ttk.Button(row, text="Show", command=lambda: send(f"ambient {pick.get()}")).pack(side="left", padx=P(6))
+        ttk.Button(row, text="Off", command=lambda: send("ambient off")).pack(side="left")
+        tune = ttk.Frame(right, style="Panel.TFrame")
+        tune.pack(fill="x")
+
+        def show_tuning(_e=None):               # speed and brightness of the chosen preset
+            for w in tune.winfo_children():
+                w.destroy()
+            p = amb["presets"][pick.get()]
+            scale(tune, f"{pick.get()}: speed", p, "speed", 20, 300, "{}%", 100)
+            scale(tune, f"{pick.get()}: brightness", p, "brightness", 5, 100, "{}%", 100)
+
+        preset_box.bind("<<ComboboxSelected>>", lambda _e: (show_tuning(), send(f"ambient {pick.get()}")
+                                                            if engine.study.ambient else None))
+        show_tuning()
+        ttk.Button(right, text="Use as the default background",
+                   command=lambda: (amb.__setitem__("default", pick.get()), save_cfg())).pack(anchor="w", pady=P(4))
+        row = ttk.Frame(right, style="Panel.TFrame")
+        row.pack(fill="x", pady=P(2))
+        ttk.Label(row, text="Behind the timer").pack(side="left")
+        under = tk.StringVar(value=pom["background"])
+        under_box = ttk.Combobox(row, textvariable=under, values=["none"] + names, state="readonly", width=14)
+        under_box.pack(side="right")
+        under_box.bind("<<ComboboxSelected>>", lambda _e: (pom.__setitem__("background", under.get()), save_cfg()))
+        check(right, "Keep typing effects while studying", cfg, "typing_effects_while_studying")
+
+        section(right, "Evenings")
+        check(right, "Auto warm: warmer and dimmer in the evening", warm, "enabled")
+        row = ttk.Frame(right, style="Panel.TFrame")
+        row.pack(fill="x", pady=P(2))
+        ttk.Label(row, text="From").pack(side="left")
+        times = {}
+        for key in ("start", "end"):
+            var = tk.StringVar(value=warm[key])
+            e = ttk.Entry(row, textvariable=var, width=6)
+
+            def commit(_e=None, key=key, var=var):
+                v = var.get().strip()
+                ok = re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", v)
+                warm[key] = v if ok else warm[key]
+                var.set(warm[key])
+                save_cfg()
+
+            e.bind("<Return>", commit)
+            e.bind("<FocusOut>", commit)
+            e.pack(side="left", padx=P(6))
+            times[key] = e
+            if key == "start":
+                ttk.Label(row, text="to").pack(side="left")
+
+        ttk.Button(box, text="Stop all study lighting", command=lambda: send("stop")).pack(anchor="e", pady=(P(12), 0))
+
+        def tick():                              # live status and the Start / Pause / Resume label
+            if not win.winfo_exists():
+                return
+            st = engine.study.status()
+            text = engine.study.status_text().replace("Studying: ", "") or "Not running"
+            state.config(text=text)
+            go.config(text="Start" if not st["phase"] else "Resume" if st["paused"] else "Pause")
+            win.after(500, tick)
+
+        tick()
+
+    ttk.Button(foot, text="Study...", command=open_study).pack(side="right", padx=(0, P(6)))
 
     def refresh_mode():
         m = s["mode"]

@@ -178,7 +178,9 @@ nothing extra to install: if Ripple runs, this runs. While it's on, Ripple's typ
 flashing) and it uses very little CPU (about 6% of one core on my PC).
 
 ### Starting it
-From the `ripple` folder (in PowerShell, put `.\` in front, e.g. `.\pomodoro start`):
+**Easiest:** click **Study…** at the bottom of Ripple's window. It has the timer buttons (Start/Pause/Resume, Skip, Stop timer) with a live countdown, every timer setting, the background picker with its speed and brightness, and the evening auto-warm times. Changes save to `study.json`.
+
+Or from the command line, in the `ripple` folder (in PowerShell, put `.\` in front, e.g. `.\pomodoro start`):
 
 | Command | Does |
 |---|---|
