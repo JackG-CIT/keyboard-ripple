@@ -20,7 +20,7 @@ moments. Pausing and resuming never counts. There are two styles, picked per slo
 | Style | What flashes |
 |---|---|
 | **v2 Beats + patterns** (default) | Big hits flash, as strongly as they stand out from the rest of the song. A loud entrance after a quiet part is a **drop**: a full flash and a shockwave out from the middle. Bass notes and kicks light up patterns that change every 8 beats, and build-ups get brighter as they climb. |
-| **v3 Main notes** | The calm version of v2: only the strongest notes show at full height, chords bloom in and hold until the next one, only clearly bigger moments flash, and beat patterns are soft. Drops still get the shockwave. Good for slower songs and piano. |
+| **v3 Notes** | The actual notes instead of bars. Each row is an octave (bass on the bottom row, highest on the number row) and each column a note, C to B from the **1**/**Q**/**A**/**Z** keys rightwards. A note flashes as it's struck and fades as it rings. The melody glows brighter and lights its F-key on top (F1 = C ... F12 = B). Only clearly big moments flash the board; drops still get the shockwave. |
 | **v1 Classic** | One big white flash when the music comes back in loud after a quieter stretch. Works for EDM; it tends to misfire on piano and other music with lots of natural loud/quiet swings. |
 
 v2 and v3 compare each moment with the last 30 seconds of the song, so quiet songs, loud songs and a
@@ -31,8 +31,8 @@ second of silence (the gap between songs) makes them start fresh for the next so
 slot's keybind now turns the equalizer on, and the other slots stay normal. Settings are in the
 right-hand column:
 - **Sensitivity:** raise it if the bars are too short.
-- **Chord hold:** steadier bars. Each chord blooms in and holds, then clears when the next one comes in,
-  instead of the bars jumping with every wobble. v3 always has a lot of it.
+- **Chord hold:** steadier bars (v1 and v2). Each chord blooms in and holds, then clears when the next
+  one comes in, instead of the bars jumping with every wobble.
 - **Drop mode:** turn off for steady bars with no dimming or flashes.
 - **Drop style:** v1, v2 or v3, see above.
 - **Whites:** how white flashes, bar tops, peak dots and beats get. Lower it and they use the slot's

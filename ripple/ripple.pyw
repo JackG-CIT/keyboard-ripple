@@ -581,7 +581,7 @@ class Engine(threading.Thread):
             lit = glow.layer(t0, s)          # also expires keys while another mode is showing
             if equalizer and self.music.cap.rate:
                 self.eq = self.eq or eq.Equalizer()
-                self.eq.step(self.music.cap.latest(eq.FFT), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"],
+                self.eq.step(self.music.cap.latest(eq.SAMPLES), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"],
                              s["eq_hold"] / 100)
             base = None
             if equalizer and self.eq:
@@ -1115,7 +1115,7 @@ def main():
     style_row.pack(anchor="w", pady=(P(6), 0))
     ttk.Label(style_row, text="Drop style").pack(side="left", padx=(0, P(8)))
     style_buttons = {}
-    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats"), ("v3", "v3  Main notes")):
+    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats"), ("v3", "v3  Notes")):
         b = ttk.Button(style_row, text=text, style="Seg.TButton", command=lambda k=k: change(eq_style=k))
         b.pack(side="left", padx=(0, P(2)))
         style_buttons[k] = b
@@ -1357,8 +1357,8 @@ def main():
             "v1": "One big white flash when the music drops after a quiet part.",
             "v2": "Flashes on big hits and drops, with a shockwave; bass notes and kicks light up "
                   "patterns that change every 8 beats.",
-            "v3": "Calm: only the main notes show, chords bloom and hold, and only the biggest "
-                  "moments flash. Drops still get the shockwave."}[s["eq_style"]])
+            "v3": "The actual notes: each row is an octave (bass at the bottom), each column a note "
+                  "C..B. The melody glows brighter and lights its F-key."}[s["eq_style"]])
         eq_note.config(text="On for this key." if s["effect"] == "equalizer" else
                        "Off for this key: choose Equalizer at the top right to use it.")
         if swap_var.get() in ("", name):

@@ -6,6 +6,9 @@ Two drop styles, picked per key:
   v2  Beats + patterns: drops are easier to trigger and send a shockwave out from the middle, bass
       kicks light up patterns across the board (the pattern changes every 8 beats and on every drop),
       and build-ups get brighter and whiter as they climb.
+  v3  Notes: instead of bars, the actual notes. Each row is an octave and each column a note (C..B);
+      a note flashes as it's struck and fades as it rings. The melody glows brighter and lights its
+      F-key (F1 = C ... F12 = B). Drops and big hits flash like v2, with calmer thresholds.
 Pure numpy so it can be tested with generated sound.
 """
 import collections
@@ -13,9 +16,12 @@ import math
 
 import numpy as np
 
+import audio
+
 ROWS, COLS = 6, 22
 FIRST_COL, N_BANDS = 1, 17             # keyboard columns 1..17
 FFT = 2048
+SAMPLES = 4096                         # samples the app passes each frame: v3's note finder needs ~0.25 s
 LOW_HZ, HIGH_HZ = 40.0, 5000.0
 RANGE_DB = 30.0                        # how far below a band's recent peak still shows a bar
 FALL = 14.0                            # rows per second a bar drops
@@ -38,13 +44,20 @@ STYLES = ("v1", "v2", "v3")
 DROP = {"v1": dict(quiet=6.0, rise=7.0, near=3.0, gap=4.0, heard=3.0, glow=3.0),
         "v2": dict(quiet=4.0, rise=5.0, near=4.0, gap=2.5, heard=2.0, glow=4.0)}
 DROP["v3"] = DROP["v2"]
-# v2 and v3 share one engine. v3 "Main notes" is the calm version: only the strongest notes show at full
-# height, chords bloom and hold, hits have to stand out more to flash, and beat patterns are soft.
-# stand/peak: extra dB a hit needs; beat: beat pattern brightness; hold: minimum chord hold;
-# focus: how far the notes that aren't the main ones are pushed down.
-PROFILE = {"v2": dict(stand=0.0, peak=0.0, beat=1.0, hold=0.0, focus=0.0),
-           "v3": dict(stand=4.0, peak=3.0, beat=0.35, hold=0.85, focus=1.0)}
-MAIN_ROWS = 2.5                        # v3: a main note is a peak within this many rows of the loudest
+# v2 and v3 share the hit/drop engine. stand/peak: extra dB a hit needs; beat: beat pattern brightness.
+PROFILE = {"v2": dict(stand=0.0, peak=0.0, beat=1.0),
+           "v3": dict(stand=4.0, peak=3.0, beat=0.0)}
+# v3 notes: audio.Analyzer finds the notes C2..B6 (5 octaves). Octave o goes on row 5 - o (bass on the
+# bottom row, highest octave on the number row); C..B on columns 2..13. The melody's note names light
+# the F-row: F1..F12 = columns 3..14.
+NOTE_COL = 2
+LEAD_COL = 3
+NOTE_FADE = 1.6                        # strength per second a note fades after it's struck
+NOTE_STRIKE = 0.15                     # seconds the strike flash lasts
+LEAD_FADE = 3.0                        # per second the melody's F-key fades
+NOTE_CONFIRM = 0.045                   # seconds a note must be heard before it lights (half of all
+                                       # detections are one-frame blips)
+NOTE_MAX = 6                           # at most this many notes lit at once: the strongest
 
 # v2 beats: a kick is the bass jumping this far above its recent average
 BEAT_WIN = 512                         # short window so kicks are sharp
@@ -140,6 +153,12 @@ class Equalizer:
         self.hit_t = -99.0
         self.hit_amt = 0.0
         self.silent_for = 0.0
+        # v3 notes
+        self.an = None
+        self.note_lvl = np.zeros(audio.N_NOTES)
+        self.note_strike = np.zeros(audio.N_NOTES)
+        self.note_seen = np.zeros(audio.N_NOTES)
+        self.lead_lvl = np.zeros(12)
 
     def _bands(self, rate):
         f = np.fft.rfftfreq(FFT, 1 / rate)
@@ -160,6 +179,8 @@ class Equalizer:
         self.style = style if style in DROP else "v1"
         if rate != self.rate:
             self.rate, self.edges = rate, self._bands(rate)
+        if self.style == "v3":
+            self._notes(np.asarray(x, float), rate, dt)
         x = np.asarray(x[-FFT:], float)
         if len(x) < FFT:
             x = np.concatenate([np.zeros(FFT - len(x)), x])
@@ -176,13 +197,6 @@ class Equalizer:
         span = RANGE_DB / max(0.2, sens)
         target = np.where(silent, 0.0, np.clip((db - (self.ref - span)) / span, 0, 1) * ROWS)
         prof = PROFILE.get(self.style)
-        if prof:
-            hold = max(hold, prof["hold"])
-            if prof["focus"] and target.max() > 0:      # keep the main notes, push the small stuff down
-                t = target
-                peak = np.r_[t[0] >= t[1], (t[1:-1] >= t[:-2]) & (t[1:-1] >= t[2:]), t[-1] >= t[-2]]
-                main = peak & (t >= t.max() - MAIN_ROWS)
-                target = np.where(main, t, t * (1 - 0.75 * prof["focus"]))
         if hold <= 0:
             self.level = np.maximum(target, self.level - dt * FALL)
         else:
@@ -325,6 +339,47 @@ class Equalizer:
             self.beats.popleft()
         return dropped
 
+    def _notes(self, x, rate, dt):
+        """v3: which notes are sounding, with a strike flash when one starts and a fade as it rings."""
+        if self.an is None or self.an.rate != rate:
+            self.an = audio.Analyzer(rate)
+        need = self.an.size
+        if len(x) < need:
+            x = np.concatenate([np.zeros(need - len(x)), x])
+        x = x[-need:]
+        silent = self.an.update(x, dt)
+        found = self.an.detect(x, dt, 1.0, silent)
+        self.note_seen = np.where(found > 0, self.note_seen + dt, 0.0)
+        found = np.where(self.note_seen >= NOTE_CONFIRM - 1e-6, found, 0.0)
+        lead = np.zeros(12) if silent else self.an.lead(dt, 1)        # the one main melody note
+        struck = (found > 0) & (self.note_lvl < 0.25)
+        self.note_strike = np.where(struck, 1.0, self.note_strike * math.exp(-dt / NOTE_STRIKE))
+        self.note_lvl = np.maximum(found, self.note_lvl - dt * NOTE_FADE)
+        self.lead_lvl = np.maximum(lead, self.lead_lvl - dt * LEAD_FADE)
+
+    def _draw_notes(self, out, color, hi, light):
+        shown = self.note_lvl.copy()
+        if (shown > 0.02).sum() > NOTE_MAX:
+            shown[np.argsort(-shown)[NOTE_MAX:]] = 0.0
+        lvl = shown.reshape(-1, 12)                         # octave x note
+        strike = self.note_strike.reshape(-1, 12)
+        loudest = lvl[1:].argmax(axis=0) + 1                # the melody's octave for each note name
+        for o in range(lvl.shape[0]):
+            row = ROWS - 1 - o
+            for pc in range(12):
+                k = lvl[o, pc]
+                if k < 0.02:
+                    continue
+                melody = self.lead_lvl[pc] > 0.5 and o == loudest[pc]
+                whiten = min(1.0, 0.6 * strike[o, pc] + (0.3 if melody else 0.0))
+                tone = (color + (hi - color) * whiten) * (1.0 if melody else 0.8)
+                out[row, NOTE_COL + pc] += (tone * light - out[row, NOTE_COL + pc]) * min(1.0, k * 1.15)
+        tone = color + (hi - color) * 0.45                  # melody note names on the F-row
+        for pc in range(12):
+            k = self.lead_lvl[pc]
+            if k > 0.02:
+                out[0, LEAD_COL + pc] += (tone * light - out[0, LEAD_COL + pc]) * min(1.0, k)
+
     def beat_light(self):
         """How bright the latest beat still is, 0..1 (v2)."""
         if self.style not in PROFILE or not self.beats:
@@ -352,7 +407,10 @@ class Equalizer:
         light = (floor + (1 - floor) * self.energy) if drops else 1.0
         cols = np.arange(N_BANDS) + FIRST_COL
         fade = (0.55 + (0.35 * self.buildup if v2 else 0.0)) * (1 - 0.7 * solid)   # bar tops fade to the highlight
-        for b in range(ROWS):                  # b = rows above the bottom
+        notes = self.style == "v3"
+        if notes:
+            self._draw_notes(out, color, hi, light)
+        for b in range(0 if notes else ROWS):                  # b = rows above the bottom
             row = ROWS - 1 - b
             k = np.clip(self.level - b, 0, 1)
             if solid:
@@ -360,7 +418,7 @@ class Equalizer:
             tone = color + (hi - color) * (b / (ROWS - 1)) * fade
             out[row, cols] += (tone * light - out[row, cols]) * k[:, None]
         top = np.clip(np.ceil(self.peak) - 1, 0, ROWS - 1).astype(int)
-        show = self.peak > self.level + 0.3
+        show = (self.peak > self.level + 0.3) & (not notes)
         for i in np.nonzero(show)[0]:
             out[ROWS - 1 - top[i], cols[i]] = hi * 0.85 * light        # falling peak dot
         if v2:
