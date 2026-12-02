@@ -32,7 +32,7 @@ def note_freq(n):
 class Analyzer:
     """Feed it the newest samples; it gives loudness, bass and per-note strength (0..1)."""
 
-    def __init__(self, rate):
+    def __init__(self, rate, q=Q):
         self.rate = rate
         self.size = int(rate * MAX_WINDOW)
         self.kernel = np.zeros((N_BINS, self.size), np.complex64)
@@ -40,7 +40,7 @@ class Analyzer:
             f = note_freq(LOW_NOTE + i)
             if f > rate * 0.45:
                 break
-            n = min(self.size, int(rate * Q / f))
+            n = min(self.size, int(rate * q / f))
             w = np.hanning(n)
             self.kernel[i, -n:] = w / w.sum() * 2 * np.exp(-2j * np.pi * f * np.arange(n) / rate)
         t = np.arange(int(rate * 0.12)) / rate

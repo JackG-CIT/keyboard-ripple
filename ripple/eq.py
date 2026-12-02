@@ -63,7 +63,10 @@ NOTE_CONFIRM = 0.045                   # seconds a weak note must be heard befor
                                        # all detections are one-frame blips, and they're weak)
 NOTE_STRONG = 0.6                      # notes at least this strong light at once
 NEW_MAIN = 0.25                        # seconds a freshly struck strong note counts as the main note
-MAIN_HOLD = 0.15                       # seconds a main note keeps the tall bar before another can take it
+MAIN_HOLD = 0.05                       # seconds a main note keeps the tall bar before another can take it
+                                       # (short, so runs of 12 notes/s get through; still stops 1-2 frame flicker)
+V3_Q = 18.0                            # note finder sharpness for v3: a bit shorter listening window than the
+                                       # archived modes' 24, so fast notes come through; still tells semitones apart
 # v3 auto mood: drums and cymbals are noise in the 2.5-5 kHz band; piano and voices are clean tones there.
 # Measured: soft piano 0.00-0.03, The Nights 0.16-0.19, a loud dramatic opening 0.2-0.3, EDM ~0.58.
 # Calm songs (mood 0) get no flashes and notes that linger; energetic songs (mood 1) get everything.
@@ -77,15 +80,16 @@ FAM_TIME = 6.0                         # seconds a strike is remembered for (fad
 FAM_FREE = 3.0                         # this many recent strikes before a note starts to sink
 FAM_SINK = 0.25                        # how fast it sinks per extra strike
 FAM_BG = 6.0                           # this many: background; it only gets the tall bar if nothing else can
-FAM_ABOVE = 2.0                        # ...and only if a note that ISN'T repeating was struck above it within
-                                       # this many seconds: an accompaniment repeats under a changing melody;
-                                       # when the repeated notes are the top line (start of Pirates), they're
-                                       # the tune and don't sink
+FAM_BELOW = 3                          # ...and only if it's this many semitones below where the melody has
+                                       # been: an accompaniment repeats under the melody. Notes in the melody's
+                                       # own range never sink (a fast melody repeats its notes too, and the
+                                       # repeated notes at the start of Pirates are the tune)
 REF_TIME = 1.0                         # v3: seconds to adapt to a quieter passage (the note finder alone
                                        # takes ~4 s, so quiet notes after a loud part didn't show)
 LEAP = 0.3                             # v3: the main note stays in its voice: a leap of an octave costs
                                        # this much strength, so only a clearly stronger note wins it
-VOICE_RANGE = 12                       # v3: while the main note rings, only a new note this close can take over
+VOICE_RANGE = 12                       # v3: while the main note rings, a new note more than this far BELOW it
+                                       # can't take over (melodies are on top; the bass is what steals it)
 VOICE_TIME = 0.8                       # v3: ...but only for this long after it was struck (not a held drone)
 MAIN_KEEP = 0.1                        # v3: the main note keeps the tall bar while above this, until a new
                                        # note is struck
@@ -388,7 +392,7 @@ class Equalizer:
     def _notes(self, x, rate, dt):
         """v3: which notes are sounding, with a strike flash when one starts and a fade as it rings."""
         if self.an is None or self.an.rate != rate:
-            self.an = audio.Analyzer(rate)
+            self.an = audio.Analyzer(rate, V3_Q)
         need = self.an.size
         if len(x) < need:
             x = np.concatenate([np.zeros(need - len(x)), x])
@@ -406,9 +410,12 @@ class Equalizer:
         self.struck_t = np.where(struck, self.t, self.struck_t)
         self.fam = self.fam * math.exp(-dt / FAM_TIME) + struck
         self.strike_lvl = np.where(struck, found, self.strike_lvl)
-        changing = ((self.t - self.struck_t < FAM_ABOVE) & (self.fam < FAM_BG) & (self.strike_lvl >= 0.5))
-        top = int(np.nonzero(changing)[0].max()) if changing.any() else -1
-        repeated = np.where(np.arange(audio.N_NOTES) < top, self.fam, 0.0)  # only under a changing line
+        # where the melody has been: recent main notes, leaving out ones that are themselves repeated a lot
+        # (so the tall bar landing on the accompaniment doesn't drag the melody's range down with it)
+        mains = [m for _t, m in self.recent_main]
+        fresh_mains = [m for m in mains if self.fam[m] < FAM_BG] or mains
+        floor = int(np.percentile(fresh_mains, 20)) - FAM_BELOW if fresh_mains else -1
+        repeated = np.where(np.arange(audio.N_NOTES) < floor, self.fam, 0.0)   # only under the melody
         self.sink = 1.0 / (1.0 + FAM_SINK * np.maximum(0.0, repeated - FAM_FREE))
         self.background = repeated >= FAM_BG
         self.note_strike = np.where(struck, 1.0, self.note_strike * math.exp(-dt / NOTE_STRIKE))
@@ -428,7 +435,7 @@ class Equalizer:
         old = self.main
         ringing = old >= 0 and lvl[old] > MAIN_KEEP and self.t - self.struck_t[old] < VOICE_TIME
         if ringing:
-            fresh = fresh[np.abs(fresh - old) <= VOICE_RANGE]  # the other hand can't steal a ringing note
+            fresh = fresh[fresh >= old - VOICE_RANGE]          # the bass can't steal a ringing melody note
         keep = ringing and not len(fresh)
         for allowed in (() if keep else (~self.background, np.ones(audio.N_NOTES, bool))):
             f, h = fresh[allowed[fresh]], held[allowed[held]]
