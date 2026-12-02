@@ -208,6 +208,7 @@ class Equalizer:
         self.sink = np.ones(audio.N_NOTES)     # 1 = normal, smaller = sunk into the background
         self.background = np.zeros(audio.N_NOTES, bool)
         self.auto = True
+        self.melody_only = False
 
     def _bands(self, rate):
         f = np.fft.rfftfreq(FFT, 1 / rate)
@@ -222,11 +223,12 @@ class Equalizer:
         self.kick_bins = (a, max(int(np.searchsorted(fb, BEAT_HZ[1])), a + 1))
         return lo, up
 
-    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0, auto=True):
+    def step(self, x, rate, dt, sens=1.0, style="v1", hold=0.0, auto=True, melody=False):
         """x: the latest samples (mono float). Returns True on the frame a drop is detected."""
         self.t += dt
         self.style = style if style in DROP else "v1"
         self.auto = auto
+        self.melody_only = melody              # v3: just the main melody note, no side notes or flashes
         if rate != self.rate:
             self.rate, self.edges = rate, self._bands(rate)
         if self.style == "v3":
@@ -489,8 +491,13 @@ class Equalizer:
         self.mood += (target - self.mood) * min(1.0, dt / MOOD_TIME)
 
     def flash_scale(self):
-        """How much flashes and shockwaves show: less in calm songs (v3 with auto mood)."""
-        return self.mood if self.style == "v3" and self.auto else 1.0
+        """How much flashes and shockwaves show: less in calm songs (v3 with auto mood), none in
+        melody-only."""
+        if self.style != "v3":
+            return 1.0
+        if self.melody_only:
+            return 0.0
+        return self.mood if self.auto else 1.0
 
     def column(self, i):
         """The column note i is drawn in: its own, or an octave in if it's outside the window."""
@@ -510,6 +517,8 @@ class Equalizer:
         cols = {}                                             # column -> (height, strike, is main)
         for i in np.nonzero(shown > 0.02)[0]:
             main = i == self.main
+            if self.melody_only and not main:
+                continue
             tall = min(1.0, max(0.15, (shown[i] - 0.25) / 0.6)) * ROWS     # notes come in at ~0.6..0.9
             tall = max(tall, MAIN_ROWS) if main else min(tall * OTHER_ROWS / ROWS, OTHER_ROWS) * self.sink[i]
             c = self.column(int(i))

@@ -38,7 +38,7 @@ Y_SCALE = 1.15
 
 DEFAULTS = {"color": "#00ffff", "bg": "#00003c", "random": False,
             "speed": 22.0, "reach": 4.0, "width": 1.2, "flash": 0.35, "glow_keys": 8,
-            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
+            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "eq_melody": False, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
             "bg_level": 35.0, "strength": 2.0,
             "mode": "ripple", "m_bright": 100.0, "m_sens": 1.0, "m_idle": 5.0, "m_fade": 0.6, "m_boost": 2.5, "lead_count": 2, "lead_fade": 0.25,
             "audio_colors": ["#0040ff", "#00e0ff", "#9b30ff"],
@@ -110,7 +110,7 @@ KEYMAP = build_keymap()
 SLOT_VKS = {0x7C: "F1", 0x7D: "F2", 0x7E: "F3", 0x7F: "F4", 0x80: "F5", 0x81: "F6",
             0x82: "F7", 0x83: "F8", 0x84: "F9", 0x85: "F10"}
 SLOT_KEYS = ("color", "bg", "random", "waves", "mouse_waves", "speed", "reach", "width", "flash", "glow_keys",
-             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto")
+             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto", "eq_melody")
 EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)")]
 LOOK_KEYS = ("bg_level", "strength", "wave_boost")       # shared by all keys before they became per key
 COLOR_KEYS = ("color", "bg")
@@ -582,7 +582,7 @@ class Engine(threading.Thread):
             if equalizer and self.music.cap.rate:
                 self.eq = self.eq or eq.Equalizer()
                 self.eq.step(self.music.cap.latest(eq.SAMPLES), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"],
-                             s["eq_hold"] / 100, s["eq_auto"])
+                             s["eq_hold"] / 100, s["eq_auto"], s["eq_melody"])
             base = None
             if equalizer and self.eq:
                 base = self.eq.frame(np.broadcast_to(shown_bg(s), (ROWS, COLS, 3)), rgb(s["color"]), s["eq_drops"],
@@ -1122,6 +1122,7 @@ def main():
     style_note = ttk.Label(t_eq, style="Dim.TLabel", justify="left", wraplength=COL_W)
     style_note.pack(anchor="w", pady=(P(4), 0))
     toggle(t_eq, "Auto mood  (v3: calm songs get no flashes, longer notes)", "eq_auto")
+    toggle(t_eq, "Melody only  (v3: just the main note, nothing else)", "eq_melody")
     slider(t_eq, "Whites  (lower = your color instead)", "eq_white", 5, "{:g}%")
     slider(t_eq, "Bar color strength  (more solid)", "eq_solid", 5, "{:g}%")
     contrast_row = ttk.Frame(t_eq, style="Panel.TFrame")
