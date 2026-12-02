@@ -1,0 +1,125 @@
+{
+  "pomodoro": {
+    "focus_minutes": 25,
+    "short_break_minutes": 5,
+    "long_break_minutes": 15,
+    "sessions_before_long_break": 4,
+    "auto_start_next": true,
+    "progress_row": "number",
+    "brightness": 0.3,
+    "colors": {
+      "focus": "#ff9a3c",
+      "break": "#22d3a6",
+      "long_break": "#4a8cff",
+      "counter": "#ffd27a"
+    },
+    "focus_mode": false,
+    "focus_mode_dim": 0.25,
+    "warning": true,
+    "warning_seconds": 60,
+    "background": "late_night"
+  },
+  "ambient": {
+    "default": "ocean",
+    "presets": {
+      "breathing": {
+        "type": "breathing",
+        "colors": [
+          "#7aa0ff"
+        ],
+        "speed": 1.0,
+        "brightness": 0.3
+      },
+      "ocean": {
+        "type": "wave",
+        "colors": [
+          "#002a8c",
+          "#00a8a8"
+        ],
+        "speed": 1.0,
+        "brightness": 0.3
+      },
+      "fireplace": {
+        "type": "flicker",
+        "colors": [
+          "#ff6a10",
+          "#ff2800"
+        ],
+        "speed": 1.0,
+        "brightness": 0.3
+      },
+      "aurora": {
+        "type": "aurora",
+        "colors": [
+          "#10ff80",
+          "#8a30ff",
+          "#2a60ff"
+        ],
+        "speed": 1.0,
+        "brightness": 0.3
+      },
+      "sunset": {
+        "type": "gradient",
+        "colors": [
+          "#ff6a14",
+          "#7a1ec8"
+        ],
+        "speed": 1.0,
+        "brightness": 0.3
+      },
+      "starfield": {
+        "type": "stars",
+        "colors": [
+          "#03030c",
+          "#d0d8ff"
+        ],
+        "speed": 1.0,
+        "brightness": 0.35
+      },
+      "rain": {
+        "type": "rain",
+        "colors": [
+          "#000814",
+          "#3c78ff"
+        ],
+        "speed": 1.0,
+        "brightness": 0.35
+      },
+      "lofi": {
+        "type": "wave",
+        "colors": [
+          "#9a3cff",
+          "#ff5ab4"
+        ],
+        "speed": 0.8,
+        "brightness": 0.3
+      },
+      "library": {
+        "type": "static",
+        "colors": [
+          "#ffbe78"
+        ],
+        "speed": 1.0,
+        "brightness": 0.2
+      },
+      "late_night": {
+        "type": "static",
+        "colors": [
+          "#002a70",
+          "#007090"
+        ],
+        "speed": 1.0,
+        "brightness": 0.25
+      }
+    }
+  },
+  "auto_warm": {
+    "enabled": false,
+    "start": "21:00",
+    "end": "07:00",
+    "ramp_minutes": 30,
+    "strength": 0.6,
+    "dim": 0.4
+  },
+  "typing_effects_while_studying": false
+}

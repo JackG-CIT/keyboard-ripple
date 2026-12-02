@@ -18,7 +18,8 @@ Looking for the music equalizer or the Spotify volume-roller controls? They're o
 2. [Setup](#setup)
 3. [Using Ripple](#using-ripple)
 4. [Keybinds](#keybinds)
-5. [Troubleshooting](#troubleshooting)
+5. [Study lighting](#study-lighting)
+6. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -170,6 +171,78 @@ send **F24** instead. Ripple already listens for both.
 You can mix: remap some keys in Synapse and set others in the Keybinds window.
 
 ---
+
+## Study lighting
+A **Pomodoro timer** on the keyboard and **slow, dim backgrounds** for studying. It's part of Ripple, so there's
+nothing extra to install: if Ripple runs, this runs. While it's on, Ripple's typing effects pause (nothing fast or
+flashing) and it uses very little CPU (about 6% of one core on my PC).
+
+### Starting it
+From the `ripple` folder (in PowerShell, put `.\` in front, e.g. `.\pomodoro start`):
+
+| Command | Does |
+|---|---|
+| `pomodoro start` / `pause` / `resume` / `skip` / `stop` | the timer. `skip` jumps to the next phase (a skipped focus session isn't counted) |
+| `ambient ocean` (or any preset), `ambient next`, `ambient off`, `ambient list` | the background |
+| `stop` | timer and background off: your normal Ripple lighting comes back |
+
+If Ripple isn't running, these start it. Try settings without editing the config:
+`pomodoro start --focus 50 --short 10 --long 20 --every 4` (minutes) or `ambient rain --speed 0.6 --brightness 0.2`.
+`py -3 study.py status` shows where the timer is; the Ripple window's status line shows it too.
+
+**Hotkeys** (change them in **Keybinds…**): **Ctrl+Alt+P** start/pause/resume, **Ctrl+Alt+N** skip,
+**Ctrl+Alt+B** next background, **Ctrl+Alt+X** stop.
+
+### What the timer shows
+- **Focus:** the number row (`1`–`0`) starts lit in a soft warm color and goes out key by key. In the last minute the
+  last lit key slowly breathes.
+- **Break:** a gentle cue (three slow, soft swells, no flashing), then the bar refills in calm teal as the break goes
+  on. Every 4th break is a **long break** in blue.
+- **Counter:** one F-key lights for each Pomodoro finished today (F1–F12; it resets at midnight).
+- **Paused:** the bar stays on, dimmer.
+- The rest of the keyboard keeps the background effect (the timer's default background is `late_night`).
+
+### The backgrounds
+`breathing`, `ocean`, `fireplace`, `aurora`, `sunset`, `starfield`, `rain`, `lofi`, `library`, `late_night`.
+All are slow and dim; each has its own speed and brightness.
+
+### Settings: `ripple/study.json`
+Edit and save; Ripple picks up the change within a second. Delete the file to get the defaults back.
+
+| Setting | Default | |
+|---|---|---|
+| `pomodoro.focus_minutes` / `short_break_minutes` / `long_break_minutes` | 25 / 5 / 15 | |
+| `pomodoro.sessions_before_long_break` | 4 | |
+| `pomodoro.auto_start_next` | true | false = wait for `start` before each phase |
+| `pomodoro.progress_row` | `"number"` | or `"f_row"` / `"spacebar"` (see below) |
+| `pomodoro.brightness` | 0.3 | 0–1 |
+| `pomodoro.colors` | focus `#ff9a3c`, break `#22d3a6`, long break `#4a8cff`, counter `#ffd27a` | |
+| `pomodoro.focus_mode` / `focus_mode_dim` | false / 0.25 | dims keys outside the typing area while focusing |
+| `pomodoro.warning` / `warning_seconds` | true / 60 | the breathing last key |
+| `pomodoro.background` | `"late_night"` | background under the timer when none is running; `"none"` = your normal lighting |
+| `ambient.default` | `"ocean"` | what `ambient` and Ctrl+Alt+B start with |
+| `ambient.presets.<name>.speed` / `brightness` | 1.0 / ~0.3 | per preset |
+| `auto_warm.enabled` | false | evenings: shifts everything warmer and dimmer |
+| `auto_warm.start` / `end` / `ramp_minutes` | `"21:00"` / `"07:00"` / 30 | fades in after start, out after end |
+| `auto_warm.strength` / `dim` | 0.6 / 0.4 | how much warmer / dimmer at full |
+| `typing_effects_while_studying` | false | true = keep the typing waves on |
+
+**Progress row notes:** with `"f_row"`, the counter moves to the number row (the F-keys can't be both). The spacebar row
+only has 7 keys (Ctrl, Win, Alt, Space, Alt, Menu, Ctrl), so the bar steps through those.
+
+### Adding your own background
+Add an entry under `ambient.presets`, reusing one of the effect types with your own colors:
+```json
+"forest": {"type": "aurora", "colors": ["#0f8f40", "#2a6a30", "#1a4a50"], "speed": 0.6, "brightness": 0.25}
+```
+Types: `breathing` (1 color), `wave` (2: rolls across), `flicker` (2: fireplace), `aurora` (2–4), `gradient` (2: left to
+right), `static` (1, or 2 for a top-to-bottom fade), `stars` (2: background, star), `rain` (2: background, drop).
+Then `ambient forest`. To make a brand-new kind of effect, add a function in `study.py` and list it in `EFFECTS`.
+
+### Good to know
+- It shows when **Ripple has the lights**. If you've given them to Chroma Studio, take them back first.
+- Ripple's **Overall brightness** still applies on top.
+- `python test_study.py` checks every preset for flashing and runs a full Pomodoro cycle in a few seconds.
 
 ## Troubleshooting
 

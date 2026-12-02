@@ -25,6 +25,7 @@ import numpy as np
 
 import eq
 import screenshot
+import study
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
@@ -131,9 +132,14 @@ SHOT_CELL = (1, 17)            # PgUp
 WINDOW_SLOT = "F7"             # pressing this slot's key twice also opens the window
 DOUBLE_PRESS = 0.35
 MOD_VKS = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12}
-ACTIONS = list(SLOT_COLORS) + ["window", "screen", "mark"]
+# Study lighting (study.py): Pomodoro timer and ambient backgrounds
+STUDY_ACTIONS = {"study_pomodoro": "pomodoro toggle", "study_skip": "pomodoro skip",
+                 "study_ambient": "ambient next", "study_stop": "stop"}
+ACTIONS = list(SLOT_COLORS) + ["window", "screen", "mark", *STUDY_ACTIONS]
 ACTION_NAMES = {"window": "Open this window", "screen": "Copy the screen to the clipboard",
-                "mark": "Mark: the music lights looked wrong here (saves the last 10 s)"}
+                "mark": "Mark: the music lights looked wrong here (saves the last 10 s)",
+                "study_pomodoro": "Pomodoro: start / pause / resume", "study_skip": "Pomodoro: skip to the next phase",
+                "study_ambient": "Study background: next preset", "study_stop": "Stop the timer and the study background"}
 MARKS = os.path.join(HERE, "marks")
 MARK_SECONDS = 10.0
 
@@ -147,7 +153,9 @@ def bind(vk, *mods):
 DEFAULT_KEYS = {**{name: [bind(0x7C + i)] for i, name in enumerate(list(SLOT_COLORS)[:6])},
                 "F3": [bind(0x87), bind(0x7E)],
                 "F7": [bind(0x82)], "F8": [bind(0x83)], "F9": [bind(0x84)], "F10": [bind(0x85)],
-                "window": [], "screen": [bind(0x86)], "mark": [bind(0x4D, "alt", "ctrl")]}
+                "window": [], "screen": [bind(0x86)], "mark": [bind(0x4D, "alt", "ctrl")],
+                "study_pomodoro": [bind(0x50, "alt", "ctrl")], "study_skip": [bind(0x4E, "alt", "ctrl")],
+                "study_ambient": [bind(0x42, "alt", "ctrl")], "study_stop": [bind(0x58, "alt", "ctrl")]}
 
 
 def clean_keys(keys):
@@ -438,6 +446,7 @@ class Engine(threading.Thread):
         self.music = None
         self.eq = None
         self.trace = collections.deque(maxlen=int(MARK_SECONDS * MUSIC_FPS))   # what the equalizer showed
+        self.study = study.Study(HERE)
         # RollerSeek releases these once per roller notch while Ctrl+Shift is held.
         self.k32 = ctypes.WinDLL("kernel32")
         self.k32.CreateSemaphoreW.restype = ctypes.c_void_p
@@ -545,8 +554,10 @@ class Engine(threading.Thread):
                 master, change = s["master"], t0
             if (s["mode"] != "native") != live:
                 return                       # start or release the Chroma session
-            equalizer = s["mode"] == "ripple" and s["effect"] == "equalizer"
-            musical = s["mode"] in MUSIC_MODES or equalizer
+            self.study.poll(time.time())
+            studying = self.study.active()
+            equalizer = s["mode"] == "ripple" and s["effect"] == "equalizer" and not studying
+            musical = (s["mode"] in MUSIC_MODES or equalizer) and not studying
             if not equalizer:
                 self.eq = None                   # start fresh next time
             if musical != (self.music is not None):
@@ -563,6 +574,9 @@ class Engine(threading.Thread):
                     action = next((a for a, mods in bound.get(vk, ()) if mods == held), None)
                     if action == "screen":
                         screenshot.copy_screen_async(self.shot_done)
+                        continue
+                    if action in STUDY_ACTIONS:
+                        self.study.command(STUDY_ACTIONS[action], {}, time.time())
                         continue
                     if action == "mark":
                         now_t = time.perf_counter()
@@ -603,6 +617,9 @@ class Engine(threading.Thread):
             if self.private:                 # nothing on the keyboard may depend on what is typed
                 waves, pending, mouse_t = [], [], -9.0
                 glow.keys.clear()
+            if studying and not self.study.keep_typing_effects():
+                waves, pending, mouse_t = [], [], -9.0      # study lighting is slow and calm: no typing effects
+                glow.keys.clear()
             if not s["waves"]:
                 waves = []                   # keys still glow; only the travelling wave is off
             waves = [w for w in waves if not wave_done(t0 - w[0], s, w[3])][-MAX_WAVES:]
@@ -628,6 +645,8 @@ class Engine(threading.Thread):
             if musical and not equalizer:
                 self.music.step(dt, s)
                 frame = self.music.frame(s, frame)
+            if studying:
+                frame = self.study.frame(time.time(), frame)
             frame = frame * (master / 100)
             if self.private:
                 frame[KEYMAP[0x1B]] = 160    # steady white Esc = typing is hidden
@@ -647,6 +666,8 @@ class Engine(threading.Thread):
                                                            s["eq_solid"] / 100), (9, 7, 3))
             elif musical and not equalizer:
                 mouse = np.broadcast_to(self.music.mouse(s), (9, 7, 3))
+            if studying:                     # the mouse takes the keyboard's average color
+                mouse = np.broadcast_to(frame[1:6, 1:18].mean(axis=(0, 1)) / max(master / 100, 0.01), (9, 7, 3))
             ms = to_grid(mouse * (master / 100))
             if ms != last_mouse or force:
                 r = chroma.put("/mouse", {"effect": "CHROMA_CUSTOM2", "param": ms})
@@ -658,7 +679,8 @@ class Engine(threading.Thread):
                 chroma.put("/heartbeat")
             self.frames += 1
             code = r.get("result", 0)
-            self.status = f"Razer returned code {code}" if code else self.music.cap.status if musical else "Running"
+            self.status = (f"Razer returned code {code}" if code else self.study.status_text() if studying
+                           else self.music.cap.status if musical else "Running")
             self.stop_flag.wait(max(0.0, 1 / (MUSIC_FPS if musical else FPS) - (time.perf_counter() - t0)))
 
 
