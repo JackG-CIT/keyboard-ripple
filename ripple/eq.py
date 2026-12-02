@@ -54,7 +54,8 @@ PROFILE = {"v2": dict(stand=0.0, peak=0.0, beat=1.0),
 # semitones). A note outside the window is drawn an octave in, so it stays on screen with its name.
 WINDOW_SPAN = 5.0                      # seconds of melody the window centres on
 WINDOW_MOVE = 4                        # semitones the centre must shift before the window moves
-OTHER_ROWS = 1                         # notes that aren't the main one: one key on the bottom row
+OTHER_ROWS = 3                         # notes that aren't the main one are at most this tall
+MAIN_ROWS = 5                          # the main note is at least this tall: always 2+ rows above the rest
 NOTE_FADE = 1.6                        # strength per second a note fades after it's struck
 NOTE_STRIKE = 0.15                     # seconds the strike flash lasts
 LEAD_FADE = 3.0                        # per second the melody marker fades
@@ -419,7 +420,7 @@ class Equalizer:
         for i in np.nonzero(shown > 0.02)[0]:
             main = i == self.main
             tall = min(1.0, max(0.15, (shown[i] - 0.25) / 0.6)) * ROWS     # notes come in at ~0.6..0.9
-            tall = max(tall, 3.0) if main else min(tall, OTHER_ROWS)
+            tall = max(tall, MAIN_ROWS) if main else min(tall * OTHER_ROWS / ROWS, OTHER_ROWS)
             c = self.column(int(i))
             if c not in cols or main or (not cols[c][2] and tall > cols[c][0]):
                 cols[c] = (tall, self.note_strike[i], main)
