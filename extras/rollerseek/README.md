@@ -5,7 +5,9 @@ Hold Left Shift and turn it to change only Spotify's volume (2% per notch, separ
 Hold both to change Ripple's lighting brightness (5% per notch), if Ripple is running;
 press the roller instead to toggle Ripple's "Hide typing".
 A popup shows the new Spotify level; hover over or click the tray icon to check it at any time.
-Otherwise, the roller changes volume as usual.
+Otherwise, the roller changes volume as usual, and a blue popup shows the new Windows volume
+and output device (turn this off in Settings).
+Settings → "Popups show on" picks the screen for both popups; by default they follow the mouse.
 
     powershell -ExecutionPolicy Bypass -File install.ps1              # build, install, start with Windows
     powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall   # remove everything

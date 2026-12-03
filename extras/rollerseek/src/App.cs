@@ -32,7 +32,7 @@ namespace RollerSeek
     internal sealed class App : ApplicationContext
     {
         private readonly Settings settings = Settings.Load();
-        private readonly NotchQueue queue = new NotchQueue(), volumeQueue = new NotchQueue(), lightQueue = new NotchQueue();
+        private readonly NotchQueue queue = new NotchQueue(), volumeQueue = new NotchQueue(), lightQueue = new NotchQueue(), systemQueue = new NotchQueue();
         private readonly SpotifyVolume volume;
         private readonly SpotifyPlayer player;
         private readonly Osd osd = new Osd();
@@ -61,6 +61,7 @@ namespace RollerSeek
             volume.RequestSync();
             new Thread(LightWorker) { IsBackground = true, Name = "light", Priority = ThreadPriority.AboveNormal }.Start();
             new Thread(VolumeWorker) { IsBackground = true, Name = "volume", Priority = ThreadPriority.AboveNormal }.Start();
+            new Thread(SystemWorker) { IsBackground = true, Name = "system volume", Priority = ThreadPriority.AboveNormal }.Start();
 
             iconOn = MakeIcon(Color.FromArgb(30, 215, 96));
             iconOff = MakeIcon(Color.Gray);
@@ -99,6 +100,38 @@ namespace RollerSeek
             tray.Text = spotify < 0 ? "RollerSeek: Spotify not playing"
                 : "RollerSeek: Spotify " + (muted ? "muted" : spotify + "%") + ", system " + system + "%";
             if (popup && settings.Popup && !Osd.ExclusiveFullscreen) osd.ShowLevel(spotify, system, muted);
+        }
+
+        private void OnSystem(SystemVolume.Reading r)
+        {
+            if (stopping || !settings.SystemPopup || Osd.ExclusiveFullscreen) return;
+            osd.ShowSystem(r.Level, r.Muted, r.Device);
+        }
+
+        /// Plain roller: Windows changes the volume itself; read the result and show it.
+        private void SystemWorker()
+        {
+            var last = new SystemVolume.Reading { Level = -2 };
+            bool settle = false;
+            while (!stopping)
+            {
+                bool got = systemQueue.Signal.WaitOne(settle ? 250 : -1);
+                if (stopping) break;
+                int d;
+                while (systemQueue.TryPop(out d)) { }
+                if (got) Thread.Sleep(40); // the key reaches Windows after the hook returns
+                try
+                {
+                    var r = SystemVolume.Read();
+                    // A last look once the roller stops, in case Windows applied the final notch late.
+                    if (got || r.Level != last.Level || r.Muted != last.Muted || r.Device != last.Device) Post(() => OnSystem(r));
+                    last = r;
+                    var t = volume.Trace;
+                    if (t != null && got) t("system " + (r.Muted ? "muted" : r.Level + "%") + " on " + r.Device);
+                }
+                catch (Exception e) { var t = volume.Trace; if (t != null) t("system volume error: " + e.Message); }
+                settle = got;
+            }
         }
 
         private void Worker()
@@ -166,6 +199,8 @@ namespace RollerSeek
             engine.StepSeconds = settings.Seconds;
             filter.VolumeModifierVk = settings.VolumeModifier < 0 ? 0 : Settings.ModVks[settings.VolumeModifier];
             volume.Step = settings.VolumeStep;
+            filter.SystemQueue = settings.SystemPopup ? systemQueue : null;
+            osd.ScreenName = settings.PopupScreen;
             string error = null;
             // Disabled means the hook is fully removed, not merely idle.
             if (settings.Enabled) { if (!hook.Start()) error = hook.Error; } else hook.Stop();
@@ -209,6 +244,7 @@ namespace RollerSeek
             hook.Stop();
             volumeQueue.Signal.Set();
             lightQueue.Signal.Set();
+            systemQueue.Signal.Set();
             if (volume.Dirty) volume.Save();
             waitExit.Unregister(null);
             waitShow.Unregister(null);

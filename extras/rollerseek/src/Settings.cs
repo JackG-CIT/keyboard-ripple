@@ -14,6 +14,8 @@ namespace RollerSeek
         public int VolumeModifier = 2;   // index into ModNames, -1 = off
         public int VolumeStep = 2;       // percent per notch
         public bool Popup = true;
+        public bool SystemPopup = true;  // popup for the plain roller (Windows volume)
+        public string PopupScreen = "";  // Screen.DeviceName, "" = screen with the mouse
         public bool Enabled = true;
 
         public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RollerSeek");
@@ -38,6 +40,8 @@ namespace RollerSeek
                     else if (k == "volumemodifier") { int m = Array.IndexOf(ModNames, v); if (m >= 0 || v == "Off") s.VolumeModifier = m; }
                     else if (k == "volumestep" && int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out n) && n >= 1 && n <= 25) s.VolumeStep = n;
                     else if (k == "popup") s.Popup = v != "0";
+                    else if (k == "systempopup") s.SystemPopup = v != "0";
+                    else if (k == "popupscreen") s.PopupScreen = v;
                     else if (k == "enabled") s.Enabled = v != "0";
                 }
             }
@@ -51,7 +55,8 @@ namespace RollerSeek
             File.WriteAllText(path, "modifier=" + ModNames[Modifier] + "\r\nseconds=" +
                 Seconds.ToString(CultureInfo.InvariantCulture) + "\r\nvolumemodifier=" +
                 (VolumeModifier < 0 ? "Off" : ModNames[VolumeModifier]) + "\r\nvolumestep=" +
-                VolumeStep.ToString(CultureInfo.InvariantCulture) + "\r\npopup=" + (Popup ? "1" : "0") + "\r\nenabled=" + (Enabled ? "1" : "0") + "\r\n");
+                VolumeStep.ToString(CultureInfo.InvariantCulture) + "\r\npopup=" + (Popup ? "1" : "0") +
+                "\r\nsystempopup=" + (SystemPopup ? "1" : "0") + "\r\npopupscreen=" + PopupScreen + "\r\nenabled=" + (Enabled ? "1" : "0") + "\r\n");
         }
 
         public static bool AutoStart
