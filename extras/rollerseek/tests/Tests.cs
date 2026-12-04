@@ -64,6 +64,10 @@ namespace RollerSeek
             var f = new RollerFilter(q, v, l, vk => held.Contains(vk));
 
             Check("plain roller passes through", !f.OnKey(U, true) && !f.OnKey(U, false) && !f.OnKey(D, true) && !f.OnKey(D, false) && q.Empty);
+            var sys = new NotchQueue(); f.SystemQueue = sys;
+            Check("plain roller still passes, and is reported for the Windows popup", !f.OnKey(U, true) && !f.OnKey(U, false) && !f.OnKey(D, true) && !f.OnKey(D, false)
+                && !f.OnKey(Native.VK_VOLUME_MUTE, true) && !f.OnKey(Native.VK_VOLUME_MUTE, false)
+                && sys.TryPop(out d) && d == 1 && sys.TryPop(out d) && d == -1 && sys.TryPop(out d) && d == 0 && sys.Empty && q.Empty);
             held.Add(0xA3);
             Check("Right Ctrl + roller passes through", !f.OnKey(U, true) && !f.OnKey(U, false) && q.Empty);
             held.Clear(); held.Add(0xA2);
@@ -78,6 +82,10 @@ namespace RollerSeek
             q.TryPop(out d);
             f.OnKey(U, true); held.Add(0xA2);
             Check("Ctrl pressed mid-notch: release still passes", !f.OnKey(U, false) && q.Empty);
+            while (sys.TryPop(out d)) { }
+            held.Clear(); held.Add(0xA2);
+            Check("modified roller is not reported as a Windows change", f.OnKey(U, true) && f.OnKey(U, false) && sys.Empty);
+            q.TryPop(out d);
             held.Clear(); held.Add(0xA0);
             Check("Left Shift + roller goes to Spotify volume only", f.OnKey(U, true) && f.OnKey(U, false) && f.OnKey(D, true) && f.OnKey(D, false)
                 && q.Empty && v.TryPop(out d) && d == 1 && v.TryPop(out d) && d == -1 && v.Empty);
@@ -93,8 +101,11 @@ namespace RollerSeek
             Check("roller press alone, with Ctrl, or with Shift is still mute", muteOk && l.Empty);
             held.Clear(); held.Add(0xA1);
             Check("Right Shift + roller passes through", !f.OnKey(U, true) && !f.OnKey(U, false) && q.Empty && v.Empty);
+            while (sys.TryPop(out d)) { }
             held.Clear(); held.Add(0xA0); f.VolumeModifierVk = 0;
             Check("volume key off: Left Shift passes through", !f.OnKey(U, true) && !f.OnKey(U, false) && v.Empty);
+            Check("  and that turn is a Windows change", sys.TryPop(out d) && d == 1 && sys.Empty);
+            Check("device names are shortened", SystemVolume.Short("Headphones (Pebble V3)") == "Pebble V3" && SystemVolume.Short("Speakers (Realtek(R) Audio)") == "Realtek(R) Audio" && SystemVolume.Short("Monitor") == "Monitor");
             Check("volume steps clamp to 0-100", SpotifyVolume.Next(99, 1, 2) == 100 && SpotifyVolume.Next(1, -1, 2) == 0 && SpotifyVolume.Next(50, -1, 2) == 48);
             held.Clear(); held.Add(0xA2);
             f.ModifierVk = 0xA0;

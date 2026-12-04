@@ -21,7 +21,7 @@ namespace RollerSeek
             Text = "RollerSeek settings";
             Font = SystemFonts.MessageBoxFont;
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(320, 252);
+            ClientSize = new Size(320, 316);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -35,9 +35,21 @@ namespace RollerSeek
             vmod.SelectedIndex = s.VolumeModifier + 1;
             var vstep = new NumericUpDown { Left = 150, Top = 110, Width = 150, Minimum = 1, Maximum = 25, Value = s.VolumeStep };
             var popup = new CheckBox { Left = 18, Top = 144, Width = 280, Text = "Show Spotify volume popup", Checked = s.Popup };
-            var auto = new CheckBox { Left = 18, Top = 172, Width = 280, Text = "Start with Windows", Checked = Settings.AutoStart };
-            var ok = new Button { Left = 144, Top = 212, Width = 75, Height = 26, Text = "OK", DialogResult = DialogResult.OK };
-            var cancel = new Button { Left = 225, Top = 212, Width = 75, Height = 26, Text = "Cancel", DialogResult = DialogResult.Cancel };
+            var sysPopup = new CheckBox { Left = 18, Top = 170, Width = 280, Text = "Show Windows volume popup (roller alone)", Checked = s.SystemPopup };
+            var screen = new ComboBox { Left = 150, Top = 200, Width = 150, DropDownStyle = ComboBoxStyle.DropDownList };
+            var screens = Screen.AllScreens;
+            screen.Items.Add("Screen with mouse");
+            screen.SelectedIndex = 0;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                var b = screens[i].Bounds;
+                screen.Items.Add("Screen " + (i + 1) + " (" + b.Width + "x" + b.Height + (screens[i].Primary ? ", main" : "") + ")");
+                if (screens[i].DeviceName == s.PopupScreen) screen.SelectedIndex = i + 1;
+            }
+            if (s.PopupScreen.Length > 0 && screen.SelectedIndex == 0) screen.SelectedIndex = screen.Items.Add("Saved screen (not connected)");
+            var auto = new CheckBox { Left = 18, Top = 236, Width = 280, Text = "Start with Windows", Checked = Settings.AutoStart };
+            var ok = new Button { Left = 144, Top = 276, Width = 75, Height = 26, Text = "OK", DialogResult = DialogResult.OK };
+            var cancel = new Button { Left = 225, Top = 276, Width = 75, Height = 26, Text = "Cancel", DialogResult = DialogResult.Cancel };
             ok.Click += (a, b) =>
             {
                 if (vmod.SelectedIndex == mod.SelectedIndex + 1)
@@ -49,6 +61,10 @@ namespace RollerSeek
                 s.VolumeModifier = vmod.SelectedIndex - 1;
                 s.VolumeStep = (int)vstep.Value;
                 s.Popup = popup.Checked;
+                s.SystemPopup = sysPopup.Checked;
+                // A screen that is unplugged right now keeps its setting rather than being forgotten.
+                if (screen.SelectedIndex == 0) s.PopupScreen = "";
+                else if (screen.SelectedIndex - 1 < screens.Length) s.PopupScreen = screens[screen.SelectedIndex - 1].DeviceName;
                 s.Modifier = mod.SelectedIndex;
                 s.Seconds = (double)sec.Value;
                 try { if (auto.Checked != Settings.AutoStart) Settings.AutoStart = auto.Checked; }
@@ -58,7 +74,8 @@ namespace RollerSeek
                 new Label { Left = 16, Top = 17, Width = 130, Text = "Seek key" },
                 new Label { Left = 16, Top = 81, Width = 130, Text = "Spotify volume key" },
                 new Label { Left = 16, Top = 113, Width = 130, Text = "Volume % per notch" },
-                new Label { Left = 16, Top = 49, Width = 130, Text = "Seconds per notch" }, mod, sec, vmod, vstep, popup, auto, ok, cancel });
+                new Label { Left = 16, Top = 49, Width = 130, Text = "Seconds per notch" },
+                new Label { Left = 16, Top = 203, Width = 130, Text = "Popups show on" }, mod, sec, vmod, vstep, popup, sysPopup, screen, auto, ok, cancel });
             Dpi.Apply(this);
             AcceptButton = ok;
             CancelButton = cancel;

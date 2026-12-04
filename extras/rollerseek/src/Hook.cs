@@ -43,6 +43,8 @@ namespace RollerSeek
         public const int PrivacyPress = 2; // queued on the light queue beside +1 / -1
         public volatile int ModifierVk = 0xA2;       // Left Ctrl: seek
         public volatile int VolumeModifierVk = 0xA0; // Left Shift: Spotify volume (0 = off)
+        /// Told about roller turns (+1 / -1) and presses (0) that go to Windows, so the system level can be shown.
+        public volatile NotchQueue SystemQueue;
 
         public RollerFilter(NotchQueue seekQ, NotchQueue volumeQ, NotchQueue lightQ, Func<int, bool> isDownFn) { queue = seekQ; volumeQueue = volumeQ; lightQueue = lightQ; isDown = isDownFn; }
 
@@ -55,6 +57,7 @@ namespace RollerSeek
             int vm = VolumeModifierVk;
             swallowedMute = vm != 0 && isDown(ModifierVk) && isDown(vm);
             if (swallowedMute) lightQueue.Push(PrivacyPress);
+            else { var sq = SystemQueue; if (sq != null) sq.Push(0); }
             return swallowedMute;
         }
 
@@ -72,6 +75,7 @@ namespace RollerSeek
                 bool take = to != null;
                 if (up) swallowedUp = take; else swallowedDown = take;
                 if (take) to.Push(up ? 1 : -1);
+                else { var sq = SystemQueue; if (sq != null) sq.Push(up ? 1 : -1); }
                 return take;
             }
             // A release is swallowed only if its own press was, so Windows never sees half a key press.

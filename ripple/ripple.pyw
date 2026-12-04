@@ -6,6 +6,7 @@ Music modes listen to system audio in memory only; nothing is recorded.
 Closing the window hides it in the tray. Quit from the tray menu to stop; choosing
 "Chroma Studio" there releases the lights to your native Razer profile.
 """
+import collections
 import colorsys
 import copy
 import ctypes
@@ -24,6 +25,7 @@ import numpy as np
 
 import eq
 import screenshot
+import study
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
@@ -38,7 +40,7 @@ Y_SCALE = 1.15
 
 DEFAULTS = {"color": "#00ffff", "bg": "#00003c", "random": False,
             "speed": 22.0, "reach": 4.0, "width": 1.2, "flash": 0.35, "glow_keys": 8,
-            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
+            "master": 100, "waves": True, "wave_boost": 60.0, "mouse_waves": True, "effect": "ripple", "eq_sens": 1.0, "eq_drops": True, "eq_style": "v2", "eq_white": 100.0, "eq_solid": 0.0, "eq_hold": 0.0, "eq_auto": True, "eq_melody": False, "eq_steady": 0.0, "eq_pulse": 60.0, "eq_bars": 30.0, "eq_bar_own": False, "eq_bar_color": "#3060ff", "study_preset": "", "study_timer": False, "presets": {}, "slots": {}, "keys": {}, "layout": 2, "active": "F1",
             "bg_level": 35.0, "strength": 2.0,
             "mode": "ripple", "m_bright": 100.0, "m_sens": 1.0, "m_idle": 5.0, "m_fade": 0.6, "m_boost": 2.5, "lead_count": 2, "lead_fade": 0.25,
             "audio_colors": ["#0040ff", "#00e0ff", "#9b30ff"],
@@ -47,7 +49,7 @@ MAIN_MODES = [("ripple", "Ripple"), ("native", "Chroma Studio (release lights)")
 ARCHIVED_MODES = [("frow", "F-row piano + ripple"), ("audio", "Audio reactive"), ("piano", "Glowing piano")]
 MODES = MAIN_MODES + ARCHIVED_MODES
 MUSIC_MODES = ("frow", "audio", "piano")
-MUSIC_FPS = 40
+MUSIC_FPS = 60
 PRESETS = [("Cyan", "#00ffff"), ("Blue", "#0078ff"), ("Purple", "#9b30ff"),
            ("Pink", "#ff3ca0"), ("Red", "#ff2020"), ("Orange", "#ff8000"),
            ("Yellow", "#ffe000"), ("Green", "#00ff50"), ("White", "#ffffff")]
@@ -55,6 +57,12 @@ PRESETS = [("Cyan", "#00ffff"), ("Blue", "#0078ff"), ("Purple", "#9b30ff"),
 BACKGROUNDS = {"#00ffff": "#00282e", "#0078ff": "#000c3c", "#9b30ff": "#1c0038",
                "#ff3ca0": "#320018", "#ff2020": "#340000", "#ff8000": "#321000",
                "#ffe000": "#2c2000", "#00ff50": "#002a0a", "#ffffff": "#141418"}
+# Color schemes: a wave/bar color with a background picked to go with it. One click sets both.
+# Backgrounds are scaled by "Background brightness", so they're about as bright as BACKGROUNDS.
+SCHEMES = [("Deep sea", "#0060ff", "#00143c"), ("Treasure", "#ff8c00", "#2a1000"),
+           ("Cursed", "#00ff9c", "#002a1a"), ("Blood moon", "#ff0020", "#320004"),
+           ("Synthwave", "#ff00c8", "#1a0040"), ("Ice", "#00d0ff", "#002434"),
+           ("Christmas", "#ff1020", "#003812")]        # red bars on pine green; white flashes = snow
 
 
 def matching_bg(color):
@@ -104,10 +112,11 @@ KEYMAP = build_keymap()
 SLOT_VKS = {0x7C: "F1", 0x7D: "F2", 0x7E: "F3", 0x7F: "F4", 0x80: "F5", 0x81: "F6",
             0x82: "F7", 0x83: "F8", 0x84: "F9", 0x85: "F10"}
 SLOT_KEYS = ("color", "bg", "random", "waves", "mouse_waves", "speed", "reach", "width", "flash", "glow_keys",
-             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops")
-EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)")]
+             "bg_level", "strength", "wave_boost", "effect", "eq_sens", "eq_drops", "eq_style", "eq_white", "eq_solid", "eq_hold", "eq_auto", "eq_melody", "eq_steady", "eq_pulse", "eq_bars", "eq_bar_own", "eq_bar_color", "study_preset", "study_timer")
+EFFECTS = [("ripple", "Ripple (typing waves)"), ("equalizer", "Equalizer + drops (music)"),
+           ("study", "Study (calm background, optional Pomodoro)")]
 LOOK_KEYS = ("bg_level", "strength", "wave_boost")       # shared by all keys before they became per key
-COLOR_KEYS = ("color", "bg")
+COLOR_KEYS = ("color", "bg", "eq_bar_color")
 # Red, orange, yellow, green, blue, indigo, violet, then random and two custom slots.
 SLOT_COLORS = {"F1": "#f5010a", "F2": "#ff8000", "F3": "#ffe000", "F4": "#00ff50", "F5": "#0078ff",
                "F6": "#0d00ff", "F7": "#8a09ff", "F8": "#ffffff", "F9": "#ff0000", "F10": "#ff3ca0"}
@@ -117,14 +126,23 @@ MOVED = {"F1": "F9", "F2": "F6", "F3": "F7", "F4": "F1", "F5": "F4", "F6": "F8",
 OLD_COLORS = {"F1": "#00ffff", "F2": "#0078ff", "F3": "#9b30ff", "F4": "#ff2020", "F5": "#00ff50",
               "F6": "#ffffff", "F8": "#ff8000", "F9": "#ff3ca0", "F10": "#ffe000"}
 RANGES = {"speed": (5, 60), "reach": (1, 12), "width": (0.5, 4), "flash": (0.1, 6), "glow_keys": (0, 15),
-          "bg_level": (0, 100), "strength": (1, 4), "wave_boost": (0, 100), "eq_sens": (0.3, 3)}
+          "bg_level": (0, 100), "strength": (1, 4), "wave_boost": (0, 100), "eq_sens": (0.3, 3),
+          "eq_white": (0, 100), "eq_solid": (0, 100), "eq_hold": (0, 100), "eq_steady": (0, 100), "eq_pulse": (0, 100), "eq_bars": (0, 100)}
 SLOT_CELLS = {name: (0, 3 + i) for i, name in enumerate(SLOT_COLORS)}   # where a slot's key sits: F1..F10
 SHOT_CELL = (1, 17)            # PgUp
 WINDOW_SLOT = "F7"             # pressing this slot's key twice also opens the window
 DOUBLE_PRESS = 0.35
 MOD_VKS = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12}
-ACTIONS = list(SLOT_COLORS) + ["window", "screen"]
-ACTION_NAMES = {"window": "Open this window", "screen": "Copy the screen to the clipboard"}
+# Study lighting (study.py): Pomodoro timer and ambient backgrounds
+STUDY_ACTIONS = {"study_pomodoro": "pomodoro toggle", "study_skip": "pomodoro skip",
+                 "study_ambient": "ambient next", "study_stop": "stop"}
+ACTIONS = list(SLOT_COLORS) + ["window", "screen", "mark", *STUDY_ACTIONS]
+ACTION_NAMES = {"window": "Open this window", "screen": "Copy the screen to the clipboard",
+                "mark": "Mark: the music lights looked wrong here (saves the last 10 s)",
+                "study_pomodoro": "Pomodoro: start / pause / resume", "study_skip": "Pomodoro: skip to the next phase",
+                "study_ambient": "Study background: next preset", "study_stop": "Stop the timer and the study background"}
+MARKS = os.path.join(HERE, "marks")
+MARK_SECONDS = 10.0
 
 
 def bind(vk, *mods):
@@ -136,7 +154,9 @@ def bind(vk, *mods):
 DEFAULT_KEYS = {**{name: [bind(0x7C + i)] for i, name in enumerate(list(SLOT_COLORS)[:6])},
                 "F3": [bind(0x87), bind(0x7E)],
                 "F7": [bind(0x82)], "F8": [bind(0x83)], "F9": [bind(0x84)], "F10": [bind(0x85)],
-                "window": [], "screen": [bind(0x86)]}
+                "window": [], "screen": [bind(0x86)], "mark": [bind(0x4D, "alt", "ctrl")],
+                "study_pomodoro": [bind(0x50, "alt", "ctrl")], "study_skip": [bind(0x4E, "alt", "ctrl")],
+                "study_ambient": [bind(0x42, "alt", "ctrl")], "study_stop": [bind(0x58, "alt", "ctrl")]}
 
 
 def clean_keys(keys):
@@ -426,6 +446,9 @@ class Engine(threading.Thread):
         self.show_window = threading.Event()
         self.music = None
         self.eq = None
+        self.trace = collections.deque(maxlen=int(MARK_SECONDS * MUSIC_FPS))   # what the equalizer showed
+        self.study = study.Study(HERE)
+        self.study_queue = queue.SimpleQueue()        # (command, args) from the Study window
         # RollerSeek releases these once per roller notch while Ctrl+Shift is held.
         self.k32 = ctypes.WinDLL("kernel32")
         self.k32.CreateSemaphoreW.restype = ctypes.c_void_p
@@ -452,6 +475,28 @@ class Engine(threading.Thread):
             while self.k32.WaitForSingleObject(handle, 0) == 0:
                 total += step
         return total
+
+    def save_mark(self, s):
+        """Save the last few seconds of audio and what the equalizer showed, for tuning. M flashes white
+        when saved, red when there was nothing to save."""
+        cap = self.music.cap if self.music else None
+        trace = s.get("_trace", [])
+        ok = False
+        try:
+            x = cap.recent(MARK_SECONDS) if cap and cap.rate else np.zeros(0)
+            if cap and cap.rate and len(x) > cap.rate:
+                os.makedirs(MARKS, exist_ok=True)
+                name = os.path.join(MARKS, time.strftime("mark-%Y%m%d-%H%M%S"))
+                np.savez_compressed(name + ".npz", x=x.astype(np.float32), rate=cap.rate)
+                info = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": len(x) / cap.rate,
+                        "slot": s["active"], "settings": {k: s[k] for k in SLOT_KEYS},
+                        "trace": trace}           # per frame: seconds before the mark, main note, style, mood, flash
+                with open(name + ".json", "w", encoding="utf-8") as f:
+                    json.dump(info, f)
+                ok = True
+        except (OSError, ValueError, TypeError):
+            ok = False
+        self.announcements.put((0, KEYMAP[0x4D], rgb("#ffffff" if ok else "#ff0000")))
 
     def shot_done(self, ok):
         """White ripple = copied, red = it failed."""
@@ -511,8 +556,15 @@ class Engine(threading.Thread):
                 master, change = s["master"], t0
             if (s["mode"] != "native") != live:
                 return                       # start or release the Chroma session
-            equalizer = s["mode"] == "ripple" and s["effect"] == "equalizer"
-            musical = s["mode"] in MUSIC_MODES or equalizer
+            while not self.study_queue.empty():
+                cmd, args = self.study_queue.get()
+                self.study.command(cmd, args, time.time())
+            self.study.poll(time.time())
+            self.study.study_key(s["mode"] == "ripple" and s["effect"] == "study", s["study_preset"],
+                                 s["study_timer"], time.time())
+            studying = self.study.active()
+            equalizer = s["mode"] == "ripple" and s["effect"] == "equalizer" and not studying
+            musical = (s["mode"] in MUSIC_MODES or equalizer) and not studying
             if not equalizer:
                 self.eq = None                   # start fresh next time
             if musical != (self.music is not None):
@@ -529,6 +581,15 @@ class Engine(threading.Thread):
                     action = next((a for a, mods in bound.get(vk, ()) if mods == held), None)
                     if action == "screen":
                         screenshot.copy_screen_async(self.shot_done)
+                        continue
+                    if action in STUDY_ACTIONS:
+                        self.study.command(STUDY_ACTIONS[action], {}, time.time())
+                        continue
+                    if action == "mark":
+                        now_t = time.perf_counter()
+                        trace = [(round(t - now_t, 3), *rest) for t, *rest in self.trace]
+                        threading.Thread(target=self.save_mark, args=(dict(s, _trace=trace),),
+                                         daemon=True).start()
                         continue
                     if action == "window":
                         self.show_window.set()
@@ -563,6 +624,9 @@ class Engine(threading.Thread):
             if self.private:                 # nothing on the keyboard may depend on what is typed
                 waves, pending, mouse_t = [], [], -9.0
                 glow.keys.clear()
+            if studying and not self.study.keep_typing_effects():
+                waves, pending, mouse_t = [], [], -9.0      # study lighting is slow and calm: no typing effects
+                glow.keys.clear()
             if not s["waves"]:
                 waves = []                   # keys still glow; only the travelling wave is off
             waves = [w for w in waves if not wave_done(t0 - w[0], s, w[3])][-MAX_WAVES:]
@@ -574,14 +638,22 @@ class Engine(threading.Thread):
             lit = glow.layer(t0, s)          # also expires keys while another mode is showing
             if equalizer and self.music.cap.rate:
                 self.eq = self.eq or eq.Equalizer()
-                self.eq.step(self.music.cap.latest(eq.FFT), self.music.cap.rate, dt, s["eq_sens"])
+                self.eq.step(self.music.cap.latest(eq.SAMPLES), self.music.cap.rate, dt, s["eq_sens"], s["eq_style"],
+                             s["eq_hold"] / 100, s["eq_auto"], s["eq_melody"], s["eq_steady"] / 100,
+                             s["eq_pulse"] / 100)
+                self.trace.append((t0, self.eq.main, self.eq.style, round(self.eq.mood, 2),
+                                   round(self.eq.flash * self.eq.flash_scale(), 2)))
             base = None
             if equalizer and self.eq:
-                base = self.eq.frame(np.broadcast_to(shown_bg(s), (ROWS, COLS, 3)), rgb(s["color"]), s["eq_drops"])
+                base = self.eq.frame(np.broadcast_to(shown_bg(s), (ROWS, COLS, 3)), rgb(s["color"]), s["eq_drops"],
+                                     s["eq_white"] / 100, s["eq_solid"] / 100, s["eq_bars"] / 100,
+                                     rgb(s["eq_bar_color"]) if s["eq_bar_own"] else None)
             frame = render(waves, t0, s, lit, base) if ripple_on else None
             if musical and not equalizer:
                 self.music.step(dt, s)
                 frame = self.music.frame(s, frame)
+            if studying:
+                frame = self.study.frame(time.time(), frame)
             frame = frame * (master / 100)
             if self.private:
                 frame[KEYMAP[0x1B]] = 160    # steady white Esc = typing is hidden
@@ -597,9 +669,12 @@ class Engine(threading.Thread):
             k = max(0.0, 1.0 - (t0 - mouse_t) / min(1.5, s["flash"]))
             mouse = np.broadcast_to(bg + (mouse_col - bg) * k, (9, 7, 3))
             if equalizer and self.eq:
-                mouse = np.broadcast_to(self.eq.mouse(rgb(s["color"]), s["eq_drops"]), (9, 7, 3))
+                mouse = np.broadcast_to(self.eq.mouse(rgb(s["color"]), s["eq_drops"], s["eq_white"] / 100,
+                                                           s["eq_solid"] / 100), (9, 7, 3))
             elif musical and not equalizer:
                 mouse = np.broadcast_to(self.music.mouse(s), (9, 7, 3))
+            if studying:                     # the mouse takes the keyboard's average color
+                mouse = np.broadcast_to(frame[1:6, 1:18].mean(axis=(0, 1)) / max(master / 100, 0.01), (9, 7, 3))
             ms = to_grid(mouse * (master / 100))
             if ms != last_mouse or force:
                 r = chroma.put("/mouse", {"effect": "CHROMA_CUSTOM2", "param": ms})
@@ -611,7 +686,8 @@ class Engine(threading.Thread):
                 chroma.put("/heartbeat")
             self.frames += 1
             code = r.get("result", 0)
-            self.status = f"Razer returned code {code}" if code else self.music.cap.status if musical else "Running"
+            self.status = (f"Razer returned code {code}" if code else self.study.status_text() if studying
+                           else self.music.cap.status if musical else "Running")
             self.stop_flag.wait(max(0.0, 1 / (MUSIC_FPS if musical else FPS) - (time.perf_counter() - t0)))
 
 
@@ -636,6 +712,10 @@ def clean_slot(slot, fallback):
             ok = is_color(v)
         elif k == "effect":
             ok = v in dict(EFFECTS)
+        elif k == "study_preset":
+            ok = isinstance(v, str) and len(v) <= 40
+        elif k == "eq_style":
+            ok = v in eq.STYLES
         elif k in RANGES:
             ok = isinstance(v, (int, float)) and not isinstance(v, bool) and RANGES[k][0] <= v <= RANGES[k][1]
         else:
@@ -696,6 +776,9 @@ def load_settings():
         s["slots"] = {n: default_slot(n) for n in SLOT_COLORS}
     s["layout"] = 2
     s["keys"] = clean_keys(old.get("keys"))
+    presets = old.get("presets")                 # saved setups: name -> a full set of key options
+    s["presets"] = {str(n)[:40]: clean_slot(v, default_slot("F1")) for n, v in presets.items()
+                    if isinstance(v, dict)} if isinstance(presets, dict) else {}
     if s["active"] not in s["slots"]:
         s["active"] = "F1"
     s.update(s["slots"][s["active"]])            # the engine reads the active slot from the top level
@@ -730,10 +813,14 @@ def signal(name):
 
 def main():
     import tkinter as tk
-    from tkinter import colorchooser, messagebox, ttk
+    from tkinter import colorchooser, messagebox, simpledialog, ttk
 
     try:                                      # sharp text on scaled displays instead of a stretched bitmap
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        pass
+    try:                                      # Windows wakes sleeping threads in ~15.6 ms steps by default, which
+        ctypes.windll.winmm.timeBeginPeriod(1)    # turned 60 fps into ~30: ask for 1 ms steps while Ripple runs
     except (AttributeError, OSError):
         pass
     s = load_settings()
@@ -991,7 +1078,7 @@ def main():
         c.configure(bg=back)
         key.configure(fg=TEXT if on else "#c9ccd1")
         label.configure(text=names[name])
-        tag.configure(text="EQ" if slot["effect"] == "equalizer" else "")
+        tag.configure(text={"equalizer": "EQ", "study": "Study"}.get(slot["effect"], ""))
 
     for name in SLOT_COLORS:
         make_row(name)
@@ -1013,26 +1100,43 @@ def main():
     seg = ttk.Frame(top, style="Panel.TFrame")
     seg.pack(side="right")
     effect_buttons = {}
-    for k, text in (("ripple", "Ripple"), ("equalizer", "Equalizer")):
+    for k, text in (("ripple", "Ripple"), ("equalizer", "Equalizer"), ("study", "Study")):
         b = ttk.Button(seg, text=text, style="Seg.TButton", command=lambda k=k: change(effect=k))
         b.pack(side="left", padx=(P(2), 0))
         effect_buttons[k] = b
 
-    tabs = ttk.Notebook(ed, style="TNotebook")
-    tabs.pack(fill="both", expand=True, pady=(P(12), 0))
+    # everything on one page, in three columns: look | typing | equalizer
+    cols = ttk.Frame(ed, style="Panel.TFrame")
+    cols.pack(fill="both", expand=True, pady=(P(4), 0))
+    COL_W = P(330)
 
-    def tab(text):
-        f = ttk.Frame(tabs, style="Panel.TFrame", padding=(P(6), P(6), P(6), P(8)))
-        tabs.add(f, text=text)
+    def column(first=False):
+        f = ttk.Frame(cols, style="Panel.TFrame")
+        f.pack(side="left", fill="y", padx=(0 if first else P(28), 0))
+        ttk.Frame(f, style="Panel.TFrame", width=COL_W, height=1).pack()     # keeps the columns even
         return f
 
-    t_look, t_waves, t_lit, t_eq = tab("Look"), tab("Waves"), tab("Lit keys"), tab("Equalizer")
+    t_look, t_waves, t_eq = column(True), column(), column()
+    t_lit = t_waves
 
     def slider(parent, text, key, step, fmt="{:g}"):
         sl = slot_sliders[key] = Slider(parent, text, key, *RANGES[key], step, fmt)
         return sl
 
     # Look
+    section(t_look, "Color schemes")
+    schemes = ttk.Frame(t_look, style="Panel.TFrame")
+    schemes.pack(anchor="w")
+    for i, (name, col, bg) in enumerate(SCHEMES):
+        cell = ttk.Frame(schemes, style="Panel.TFrame")
+        cell.grid(row=i // 4, column=i % 4, padx=(0, P(8)), pady=(0, P(4)), sticky="n")
+        apply = lambda col=col, bg=bg: change(color=col, bg=bg, random=False)
+        c = chip(cell, 30, apply)
+        paint_chip(c, col, bg)
+        c.pack()
+        lab = ttk.Label(cell, text=name, style="Dim.TLabel", cursor="hand2")
+        lab.bind("<Button-1>", lambda _e, apply=apply: apply())
+        lab.pack()
     section(t_look, "Wave color")
     swatches = ttk.Frame(t_look, style="Panel.TFrame")
     swatches.pack(anchor="w")
@@ -1060,7 +1164,7 @@ def main():
     slider(t_look, "Wave boost (brighter crest)", "wave_boost", 5, "{:g}%")
 
     # Waves
-    section(t_waves, "When you type")
+    section(t_waves, "Waves when you type")
     toggle(t_waves, "Send waves  (off = only the pressed key lights up)", "waves")
     mouse_box = toggle(t_waves, "Mouse clicks send a wave too", "mouse_waves")
     slider(t_waves, "Speed", "speed", 1, "{:g} keys/s")
@@ -1068,21 +1172,72 @@ def main():
     slider(t_waves, "Thickness", "width", 0.1)
 
     # Lit keys
-    section(t_lit, "Keys that stay lit after a press")
+    section(t_lit, "Keys that stay lit")
     slider(t_lit, "Stay lit for", "flash", 0.1, "{:g} s")
     slider(t_lit, "Most keys lit at once  (0 = off)", "glow_keys", 1)
-    ttk.Label(t_lit, text="Older keys fade out quickly when newer ones push past the limit.\n"
+    ttk.Label(t_lit, text="Older keys fade out when newer ones push past the limit. "
                           "Use Hide typing when entering passwords.",
-              style="Dim.TLabel", justify="left").pack(anchor="w", pady=(P(10), 0))
+              style="Dim.TLabel", justify="left", wraplength=COL_W).pack(anchor="w", pady=(P(8), 0))
+
+    # Study key: this key shows study lighting (see Study... for the timer and backgrounds)
+    section(t_lit, "Study key")
+    study_note = ttk.Label(t_lit, style="Dim.TLabel", justify="left", wraplength=COL_W)
+    study_note.pack(anchor="w")
+    row = ttk.Frame(t_lit, style="Panel.TFrame")
+    row.pack(fill="x", pady=P(2))
+    ttk.Label(row, text="Background").pack(side="left")
+    study_bg = tk.StringVar()
+    study_bg_box = ttk.Combobox(row, textvariable=study_bg, state="readonly", width=16)
+    study_bg_box.pack(side="right")
+    study_bg_box.bind("<<ComboboxSelected>>", lambda _e: change(
+        study_preset="" if study_bg.get() == "(default)" else study_bg.get()))
+    toggle(t_lit, "Start the Pomodoro when this key is chosen", "study_timer")
 
     # Equalizer
-    section(t_eq, "Music bars across the keyboard")
+    section(t_eq, "Equalizer (music bars)")
     eq_note = ttk.Label(t_eq, style="Dim.TLabel", justify="left")
     eq_note.pack(anchor="w")
     slider(t_eq, "Sensitivity  (higher = taller bars)", "eq_sens", 0.1, "{:g}x")
-    toggle(t_eq, "Drop mode  (dim quiet parts, flash when the music drops)", "eq_drops")
+    slider(t_eq, "Chord hold  (steadier bars)", "eq_hold", 5, "{:g}%")
+    toggle(t_eq, "Drop mode  (dim quiet parts, flash on drops)", "eq_drops")
+    style_row = ttk.Frame(t_eq, style="Panel.TFrame")
+    style_row.pack(anchor="w", pady=(P(6), 0))
+    ttk.Label(style_row, text="Drop style").pack(side="left", padx=(0, P(8)))
+    style_buttons = {}
+    for k, text in (("v1", "v1  Classic"), ("v2", "v2  Beats"), ("v3", "v3  Notes"), ("v4", "v4  Notes+flash"),
+                    ("v5", "v5  Beat+bars")):
+        b = ttk.Button(style_row, text=text, style="Seg.TButton", command=lambda k=k: change(eq_style=k))
+        b.pack(side="left", padx=(0, P(2)))
+        style_buttons[k] = b
+    style_note = ttk.Label(t_eq, style="Dim.TLabel", justify="left", wraplength=COL_W)
+    style_note.pack(anchor="w", pady=(P(4), 0))
+    toggle(t_eq, "Auto mood  (v3: calm songs get no flashes, longer notes)", "eq_auto")
+    toggle(t_eq, "Melody only  (v3: just the main note, nothing else)", "eq_melody")
+    slider(t_eq, "Steadiness  (v3: higher = calmer, lower = catches fast notes)", "eq_steady", 5, "{:g}%")
+    slider(t_eq, "Drum pulse  (v5: on the main beat, 0 = off)", "eq_pulse", 5, "{:g}%")
+    slider(t_eq, "Background bars  (v5: frequency bars under the notes)", "eq_bars", 5, "{:g}%")
+    bar_row = ttk.Frame(t_eq, style="Panel.TFrame")
+    bar_row.pack(anchor="w", pady=(P(2), 0))
+    bar_chip = chip(bar_row, 20, lambda: pick_bar())
+    bar_chip.pack(side="left", padx=(0, P(6)))
+    ttk.Checkbutton(bar_row, text="3rd color for the bars", style="TCheckbutton",
+                    variable=checks.setdefault("eq_bar_own", tk.BooleanVar(value=s["eq_bar_own"])),
+                    command=lambda: change(eq_bar_own=checks["eq_bar_own"].get())).pack(side="left")
+
+    def pick_bar():
+        c = colorchooser.askcolor(s["eq_bar_color"], title="Background bars color", parent=root)[1]
+        if c:
+            change(eq_bar_color=c, eq_bar_own=True)
+    slider(t_eq, "Whites  (lower = your color instead)", "eq_white", 5, "{:g}%")
+    slider(t_eq, "Bar color strength  (more solid)", "eq_solid", 5, "{:g}%")
+    contrast_row = ttk.Frame(t_eq, style="Panel.TFrame")
+    contrast_row.pack(anchor="w", pady=(P(8), 0))
+    ttk.Button(contrast_row, text="Max contrast",
+               command=lambda: change(bg_level=0.0, eq_solid=100.0, eq_white=100.0)).pack(side="left")
+    ttk.Label(contrast_row, text="black background, solid full-color\nbars, full-white flashes", style="Dim.TLabel",
+              justify="left").pack(side="left", padx=(P(8), 0))
     ttk.Label(t_eq, text="Bass is on the left, treble on the right. It reacts to all sound on the PC.",
-              style="Dim.TLabel").pack(anchor="w", pady=(P(8), 0))
+              style="Dim.TLabel", wraplength=COL_W, justify="left").pack(anchor="w", pady=(P(8), 0))
 
     # Key tools
     def reset_slot():
@@ -1120,6 +1275,45 @@ def main():
     ttk.Combobox(tools, textvariable=swap_var, values=list(SLOT_COLORS), width=4,
                  state="readonly").pack(side="right", padx=P(6))
     ttk.Label(tools, text="Move to", style="TLabel").pack(side="right")
+
+    # Saved setups: keep any number of named key setups and load one into whichever key you like
+    def save_preset():
+        name = simpledialog.askstring("Save setup", f"Name for {s['active']}'s current setup:", parent=root)
+        name = (name or "").strip()[:40]
+        if not name:
+            return
+        if name in s["presets"] and not messagebox.askyesno("Razer Ripple", f"Replace the saved setup \"{name}\"?",
+                                                            parent=root):
+            return
+        s["presets"][name] = {k: s[k] for k in SLOT_KEYS}
+        preset_var.set(name)
+        save()
+        refresh()
+
+    def load_preset():
+        name = preset_var.get()
+        if name in s["presets"]:
+            change(**s["presets"][name])
+
+    def delete_preset():
+        name = preset_var.get()
+        if name in s["presets"] and messagebox.askyesno("Razer Ripple", f"Delete the saved setup \"{name}\"?",
+                                                        parent=root):
+            del s["presets"][name]
+            preset_var.set("")
+            save()
+            refresh()
+
+    presets_row = ttk.Frame(ed, style="Panel.TFrame")
+    presets_row.pack(fill="x", pady=(P(8), 0))
+    ttk.Label(presets_row, text="Saved setups", style="TLabel").pack(side="left")
+    preset_var = tk.StringVar()
+    preset_box = ttk.Combobox(presets_row, textvariable=preset_var, values=sorted(s["presets"]), width=22,
+                              state="readonly")
+    preset_box.pack(side="left", padx=P(6))
+    ttk.Button(presets_row, text="Load into this key", command=load_preset).pack(side="left")
+    ttk.Button(presets_row, text="Delete", command=delete_preset).pack(side="left", padx=P(6))
+    ttk.Button(presets_row, text="Save this key as...", command=save_preset).pack(side="right")
 
     # ---- footer: lighting mode and the archive ---------------------------------
     foot = ttk.Frame(root, style="Bg.TFrame", padding=(P(18), 0, P(18), P(14)))
@@ -1282,6 +1476,210 @@ def main():
 
     ttk.Button(foot, text="Keybinds...", command=open_keybinds).pack(side="right")
 
+    # ---- Study window: the Pomodoro timer and study backgrounds (study.py, settings in study.json) --------
+    study_window = []
+    ROW_NAMES = {"number": "Number row (1-0)", "f_row": "F-row", "spacebar": "Spacebar row"}
+
+    def open_study():
+        if study_window and study_window[0].winfo_exists():
+            study_window[0].deiconify()
+            study_window[0].lift()
+            return
+        cfg = study.load_config(os.path.join(HERE, "study.json"))
+        pom, amb, warm = cfg["pomodoro"], cfg["ambient"], cfg["auto_warm"]
+
+        def save_cfg():                         # Ripple reloads study.json as soon as it changes
+            path = os.path.join(HERE, "study.json")
+            try:
+                with open(path + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, indent=2)
+                os.replace(path + ".tmp", path)
+            except OSError:
+                pass
+
+        def send(cmd, **args):
+            engine.study_queue.put((cmd, args))
+
+        win = tk.Toplevel(root, bg=PANEL)
+        win.title("Study")
+        win.resizable(False, False)
+        study_window[:] = [win]
+        box = ttk.Frame(win, style="Panel.TFrame", padding=P(16))
+        box.pack(fill="both")
+        ttk.Label(box, text="Study", style="Head.TLabel").pack(anchor="w")
+        state = ttk.Label(box, style="Dim.TLabel")
+        state.pack(anchor="w")
+        cols = ttk.Frame(box, style="Panel.TFrame")
+        cols.pack(fill="x", pady=(P(6), 0))
+        left = ttk.Frame(cols, style="Panel.TFrame")
+        left.pack(side="left", fill="y")
+        right = ttk.Frame(cols, style="Panel.TFrame")
+        right.pack(side="left", fill="y", padx=(P(28), 0))
+
+        def number(parent, text, d, key, lo, hi, step=1, fmt="{:g}"):
+            """A labelled spin box bound to d[key]; saves when changed."""
+            row = ttk.Frame(parent, style="Panel.TFrame")
+            row.pack(fill="x", pady=P(2))
+            ttk.Label(row, text=text).pack(side="left")
+            var = tk.StringVar(value=fmt.format(d[key]))
+
+            def commit(_e=None):
+                try:
+                    v = min(hi, max(lo, float(var.get())))
+                except ValueError:
+                    v = d[key]
+                d[key] = v
+                var.set(fmt.format(v))
+                save_cfg()
+
+            sp = ttk.Spinbox(row, from_=lo, to=hi, increment=step, textvariable=var, width=6, command=commit)
+            sp.bind("<Return>", commit)
+            sp.bind("<FocusOut>", commit)
+            sp.pack(side="right")
+
+        def scale(parent, text, d, key, lo, hi, fmt, factor=1.0):
+            """A labelled slider bound to d[key] (shown as d[key] * factor); saves on release."""
+            frame = ttk.Frame(parent, style="Panel.TFrame")
+            frame.pack(fill="x", pady=(P(4), P(2)))
+            top = ttk.Frame(frame, style="Panel.TFrame")
+            top.pack(fill="x")
+            ttk.Label(top, text=text).pack(side="left")
+            value = ttk.Label(top, style="Dim.TLabel")
+            value.pack(side="right")
+
+            def moved(v):
+                d[key] = round(float(v) / factor, 3)
+                value.config(text=fmt.format(round(float(v))))
+
+            sc = ttk.Scale(frame, from_=lo, to=hi, orient="horizontal", command=moved, length=P(260))
+            sc.set(d[key] * factor)
+            sc.bind("<ButtonRelease-1>", lambda _e: save_cfg())
+            sc.pack(fill="x")
+            value.config(text=fmt.format(round(d[key] * factor)))
+            return sc
+
+        def check(parent, text, d, key):
+            var = tk.BooleanVar(value=d[key])
+            ttk.Checkbutton(parent, text=text, variable=var,
+                            command=lambda: (d.__setitem__(key, var.get()), save_cfg())).pack(anchor="w", pady=P(2))
+
+        # Pomodoro
+        section(left, "Pomodoro")
+        buttons = ttk.Frame(left, style="Panel.TFrame")
+        buttons.pack(anchor="w", pady=(0, P(4)))
+        go = ttk.Button(buttons, text="Start", command=lambda: send("pomodoro toggle"))
+        go.pack(side="left")
+        ttk.Button(buttons, text="Skip", command=lambda: send("pomodoro skip")).pack(side="left", padx=P(6))
+        ttk.Button(buttons, text="Stop timer", command=lambda: send("pomodoro stop")).pack(side="left")
+        number(left, "Focus (minutes)", pom, "focus_minutes", 1, 180)
+        number(left, "Short break (minutes)", pom, "short_break_minutes", 1, 60)
+        number(left, "Long break (minutes)", pom, "long_break_minutes", 1, 90)
+        number(left, "Sessions before a long break", pom, "sessions_before_long_break", 1, 12)
+        row = ttk.Frame(left, style="Panel.TFrame")
+        row.pack(fill="x", pady=P(2))
+        ttk.Label(row, text="Progress bar").pack(side="left")
+        bar_var = tk.StringVar(value=ROW_NAMES.get(pom["progress_row"], ROW_NAMES["number"]))
+        bar_box = ttk.Combobox(row, textvariable=bar_var, values=list(ROW_NAMES.values()), state="readonly", width=17)
+        bar_box.pack(side="right")
+        bar_box.bind("<<ComboboxSelected>>", lambda _e: (pom.__setitem__(
+            "progress_row", next(k for k, v in ROW_NAMES.items() if v == bar_var.get())), save_cfg()))
+        scale(left, "Timer brightness", pom, "brightness", 5, 100, "{}%", 100)
+        colors = ttk.Frame(left, style="Panel.TFrame")
+        colors.pack(anchor="w", pady=(P(6), P(2)))
+        for key, text in (("focus", "Focus"), ("break", "Break"), ("long_break", "Long break"), ("counter", "Counter")):
+            cell = ttk.Frame(colors, style="Panel.TFrame")
+            cell.pack(side="left", padx=(0, P(10)))
+            c = chip(cell, 26)
+
+            def choose(key=key, c=c):
+                col = colorchooser.askcolor(pom["colors"][key], title=f"{key.replace('_', ' ')} color", parent=win)[1]
+                if col:
+                    pom["colors"][key] = col
+                    paint_chip(c, col, col)
+                    save_cfg()
+
+            c.bind("<Button-1>", lambda _e, f=choose: f())
+            c.configure(cursor="hand2")
+            paint_chip(c, pom["colors"][key], pom["colors"][key])
+            c.pack()
+            ttk.Label(cell, text=text, style="Dim.TLabel").pack()
+        check(left, "Start the next phase by itself", pom, "auto_start_next")
+        check(left, "Focus mode (dim keys outside the typing area)", pom, "focus_mode")
+        check(left, "Breathe the last key in the final minute", pom, "warning")
+
+        # Background
+        section(right, "Background")
+        names = list(amb["presets"])
+        pick = tk.StringVar(value=engine.study.ambient or amb["default"])
+        row = ttk.Frame(right, style="Panel.TFrame")
+        row.pack(fill="x", pady=P(2))
+        preset_box = ttk.Combobox(row, textvariable=pick, values=names, state="readonly", width=16)
+        preset_box.pack(side="left")
+        ttk.Button(row, text="Show", command=lambda: send(f"ambient {pick.get()}")).pack(side="left", padx=P(6))
+        ttk.Button(row, text="Off", command=lambda: send("ambient off")).pack(side="left")
+        tune = ttk.Frame(right, style="Panel.TFrame")
+        tune.pack(fill="x")
+
+        def show_tuning(_e=None):               # speed and brightness of the chosen preset
+            for w in tune.winfo_children():
+                w.destroy()
+            p = amb["presets"][pick.get()]
+            scale(tune, f"{pick.get()}: speed", p, "speed", 20, 300, "{}%", 100)
+            scale(tune, f"{pick.get()}: brightness", p, "brightness", 5, 100, "{}%", 100)
+
+        preset_box.bind("<<ComboboxSelected>>", lambda _e: (show_tuning(), send(f"ambient {pick.get()}")
+                                                            if engine.study.ambient else None))
+        show_tuning()
+        ttk.Button(right, text="Use as the default background",
+                   command=lambda: (amb.__setitem__("default", pick.get()), save_cfg())).pack(anchor="w", pady=P(4))
+        row = ttk.Frame(right, style="Panel.TFrame")
+        row.pack(fill="x", pady=P(2))
+        ttk.Label(row, text="Behind the timer").pack(side="left")
+        under = tk.StringVar(value=pom["background"])
+        under_box = ttk.Combobox(row, textvariable=under, values=["none"] + names, state="readonly", width=14)
+        under_box.pack(side="right")
+        under_box.bind("<<ComboboxSelected>>", lambda _e: (pom.__setitem__("background", under.get()), save_cfg()))
+        check(right, "Keep typing effects while studying", cfg, "typing_effects_while_studying")
+
+        section(right, "Evenings")
+        check(right, "Auto warm: warmer and dimmer in the evening", warm, "enabled")
+        row = ttk.Frame(right, style="Panel.TFrame")
+        row.pack(fill="x", pady=P(2))
+        ttk.Label(row, text="From").pack(side="left")
+        times = {}
+        for key in ("start", "end"):
+            var = tk.StringVar(value=warm[key])
+            e = ttk.Entry(row, textvariable=var, width=6)
+
+            def commit(_e=None, key=key, var=var):
+                v = var.get().strip()
+                ok = re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", v)
+                warm[key] = v if ok else warm[key]
+                var.set(warm[key])
+                save_cfg()
+
+            e.bind("<Return>", commit)
+            e.bind("<FocusOut>", commit)
+            e.pack(side="left", padx=P(6))
+            times[key] = e
+            if key == "start":
+                ttk.Label(row, text="to").pack(side="left")
+
+        ttk.Button(box, text="Stop all study lighting", command=lambda: send("stop")).pack(anchor="e", pady=(P(12), 0))
+
+        def tick():                              # live status and the Start / Pause / Resume label
+            if not win.winfo_exists():
+                return
+            st = engine.study.status()
+            text = engine.study.status_text().replace("Studying: ", "") or "Not running"
+            state.config(text=text)
+            go.config(text="Start" if not st["phase"] else "Resume" if st["paused"] else "Pause")
+            win.after(500, tick)
+
+        tick()
+
+    ttk.Button(foot, text="Study...", command=open_study).pack(side="right", padx=(0, P(6)))
+
     def refresh_mode():
         m = s["mode"]
         text = {"ripple": "Ripple has the lights", "native": "Chroma Studio has the lights"}.get(
@@ -1296,6 +1694,8 @@ def main():
         head_label.config(text=f"{name}  ·  {names[name]}")
         paint_chip(big, s["color"], s["bg"], s["random"])
         paint_chip(bg_chip, s["bg"], s["bg"])
+        paint_chip(bar_chip, s["eq_bar_color"], s["eq_bar_color"])
+        preset_box["values"] = sorted(s["presets"])
         for key, var in checks.items():
             var.set(s[key])
         for key, sl in slot_sliders.items():
@@ -1303,6 +1703,22 @@ def main():
         mouse_box.state(["!disabled"] if s["waves"] else ["disabled"])
         for k, b in effect_buttons.items():
             b.configure(style="SegOn.TButton" if s["effect"] == k else "Seg.TButton")
+        for k, b in style_buttons.items():
+            b.configure(style="SegOn.TButton" if s["eq_style"] == k else "Seg.TButton")
+        style_note.config(text={
+            "v1": "One big white flash when the music drops after a quiet part.",
+            "v2": "Flashes on big hits and drops, with a shockwave; bass notes and kicks light up "
+                  "patterns that change every 8 beats.",
+            "v3": "The actual notes, one per column, low to high, around the melody. The main note "
+                  "is the one tall column; other notes are short markers.",
+            "v4": "v3's notes with v2's flashes. When a moment of the song comes back, it flashes "
+                  "the same way as last time.",
+            "v5": "v4 plus a pulse locked to the main drum beat, and the frequency bars dimly underneath "
+                  "the notes."}[s["eq_style"]])
+        study_bg_box["values"] = ["(default)"] + list(engine.study.cfg["ambient"]["presets"])
+        study_bg.set(s["study_preset"] or "(default)")
+        study_note.config(text="On for this key: switching away pauses the timer, coming back resumes it."
+                          if s["effect"] == "study" else "Off for this key: choose Study at the top right to use it.")
         eq_note.config(text="On for this key." if s["effect"] == "equalizer" else
                        "Off for this key: choose Equalizer at the top right to use it.")
         if swap_var.get() in ("", name):

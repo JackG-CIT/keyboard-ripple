@@ -1,11 +1,13 @@
 """System-audio capture (WASAPI loopback, no microphone) and music analysis.
 
-Audio is analysed in memory and discarded. Nothing is recorded, saved or sent.
+Audio is analysed in memory and discarded. Nothing is recorded, saved or sent, except when you press
+the Mark key: then the last 10 seconds are saved to the marks folder next to Ripple, for tuning.
 
 Pitch method: a constant-Q transform (one filter per semitone) whose windows all end
 at the newest sample, so high notes react fast and low notes stay sharp. Overtones are
 then subtracted and only clear peaks are kept, which allows chords.
 """
+import collections
 import ctypes
 import math
 import threading
@@ -23,6 +25,12 @@ MAX_NOTES = 8
 LEAD_CONFIRM = 0.045                  # seconds a note must last before it counts as a lead note
 LEAD_FLOOR = 0.06                     # how loud (vs. the song) a lead note must be
 LEAD_HOLD = 0.10                      # seconds a lead note may drop out before it is let go
+# detect(local=True): each note is judged against the loudest notes within REGISTER semitones of it, not the
+# loudest note anywhere, so a softer right-hand melody isn't lost under loud left-hand chords. LOCAL_MIN keeps
+# the cutoff at least this fraction of the overall loudest note, so faint noise doesn't count as notes.
+REGISTER = 12
+REG_TIME = 1.0                        # seconds the per-register loudest note takes to fade
+LOCAL_MIN = 0.15
 
 
 def note_freq(n):
@@ -32,7 +40,7 @@ def note_freq(n):
 class Analyzer:
     """Feed it the newest samples; it gives loudness, bass and per-note strength (0..1)."""
 
-    def __init__(self, rate):
+    def __init__(self, rate, q=Q):
         self.rate = rate
         self.size = int(rate * MAX_WINDOW)
         self.kernel = np.zeros((N_BINS, self.size), np.complex64)
@@ -40,7 +48,7 @@ class Analyzer:
             f = note_freq(LOW_NOTE + i)
             if f > rate * 0.45:
                 break
-            n = min(self.size, int(rate * Q / f))
+            n = min(self.size, int(rate * q / f))
             w = np.hanning(n)
             self.kernel[i, -n:] = w / w.sum() * 2 * np.exp(-2j * np.pi * f * np.arange(n) / rate)
         t = np.arange(int(rate * 0.12)) / rate
@@ -56,6 +64,7 @@ class Analyzer:
         self.seen = np.zeros(N_NOTES)
         self.gone = np.zeros(N_NOTES)
         self.held = np.zeros(N_NOTES, bool)
+        self.reg_ref = np.zeros(N_NOTES)      # loudest note near each note lately (for local=True)
 
     def _lead_candidates(self):
         """Clear peaks at this moment, minus those that are overtones of a lower one."""
@@ -121,8 +130,8 @@ class Analyzer:
         self.bass += (want - self.bass) * (1 - math.exp(-dt / tau))
         return silent
 
-    def detect(self, x, dt, sensitivity=1.0, silent=False):
-        """Strength 0..1 of each note sounding now."""
+    def detect(self, x, dt, sensitivity=1.0, silent=False, local=False):
+        """Strength 0..1 of each note sounding now. local=True: judged against its own register."""
         self.notes = np.zeros(N_NOTES)
         self.mag = None
         if silent:
@@ -132,10 +141,22 @@ class Analyzer:
         self.note_ref = max(float(m.max()), self.note_ref * math.exp(-dt / 4), 0.0012)
         r = m.copy()
         found = []
-        floor = max(self.note_ref * 0.16 / max(sensitivity, .05), 0.0006)
+        if local:
+            near = np.lib.stride_tricks.sliding_window_view(np.pad(m[:N_NOTES], REGISTER), 2 * REGISTER + 1)
+            self.reg_ref = np.maximum(near.max(axis=1), self.reg_ref * math.exp(-dt / REG_TIME))
+            ref = np.maximum(self.reg_ref, self.note_ref * LOCAL_MIN)
+        else:
+            ref = np.full(N_NOTES, self.note_ref)
+        floors = np.maximum(ref * 0.16 / max(sensitivity, .05), 0.0006)
+        floor = float(floors.min())
+        whole = max(self.note_ref * 0.16 / max(sensitivity, .05), 0.0006)    # the keyboard-wide cutoff
+        scale = np.full(N_NOTES, self.note_ref)       # strength is always measured against the whole keyboard:
+                                                      # local=True only lets softer notes count at all
         for i in np.argsort(-m[:N_NOTES]):            # strongest first
             if m[i] < floor or len(found) >= MAX_NOTES * 3:
                 break
+            if m[i] < floors[i]:
+                continue
             lo, hi = m[i - 1] if i else 0.0, m[i + 1]
             if m[i] < lo or m[i] < hi:                # must be a local peak
                 continue
@@ -152,10 +173,13 @@ class Analyzer:
                     if abs(i - j - step) == 0:
                         predicted = max(predicted, m[j] * gain)
             left = r[i] - predicted
-            if left > floor:
+            # a peak that could be a lower note's overtone gets no leniency from its own register: in a quiet
+            # register an overtone would otherwise look like a strong note of its own
+            need = floors[i] if predicted == 0 else max(floors[i], whole)
+            if left > need:
                 strengths.append((i, left))
-        for i, v in sorted(strengths, key=lambda p: -p[1])[:MAX_NOTES]:
-            self.notes[i] = min(1.0, 0.35 + 0.65 * (v / self.note_ref) ** 0.6)
+        for i, v in sorted(strengths, key=lambda p: -p[1] / scale[p[0]])[:MAX_NOTES]:
+            self.notes[i] = min(1.0, 0.35 + 0.65 * (v / scale[i]) ** 0.6)
         return self.notes
 
 
@@ -189,13 +213,23 @@ class Decimator:
 class LoopbackCapture(threading.Thread):
     """Captures whatever the default playback device is playing."""
 
+    HISTORY = 12.0                            # seconds kept for marks (see recent())
+
     def __init__(self):
         super().__init__(daemon=True)
         self.stop_flag = threading.Event()
         self.lock = threading.Lock()
         self.rate = None
         self.ring = np.zeros(0, np.float32)
+        self.history = collections.deque()    # recent blocks, up to HISTORY seconds, kept only in memory
+        self.kept = 0
         self.status = "opening audio"
+
+    def recent(self, seconds):
+        """The last `seconds` of audio, for a mark. Nothing is kept longer than HISTORY."""
+        with self.lock:
+            x = np.concatenate(list(self.history)) if self.history else np.zeros(0, np.float32)
+        return x[-int(seconds * self.rate):] if self.rate else x
 
     def latest(self, n):
         with self.lock:
@@ -206,6 +240,10 @@ class LoopbackCapture(threading.Thread):
     def _push(self, x):
         with self.lock:
             self.ring = np.concatenate([self.ring, x])[-int(self.rate):]
+            self.history.append(x)
+            self.kept += len(x)
+            while self.history and self.kept - len(self.history[0]) >= self.HISTORY * self.rate:
+                self.kept -= len(self.history.popleft())
 
     def run(self):
         import comtypes

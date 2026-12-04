@@ -4,3 +4,8 @@ settings.json
 settings.json.tmp
 *.before-*
 rollerseek/bin/
+marks/
+study_cmd.json
+study_cmd.json.tmp
+study_status.json
+study_state.json
